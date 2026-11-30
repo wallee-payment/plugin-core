@@ -32,8 +32,9 @@ class TransactionContext
 
     // --- Data ---
     public Address $billingAddress;
+    public ?CompanyDetails $billingCompanyDetails = null;
+    public ?PersonalDetails $billingPersonalDetails = null;
     public bool $chargeRetryEnabled = true;
-    public ?CompanyDetails $companyDetails = null;
 
     // --- Settings ---
     public string $currencyCode; // ISO 4217 (e.g., 'EUR')
@@ -68,9 +69,10 @@ class TransactionContext
      * @var array<string, mixed>
      */
     public array $metaData = [];
-    public ?PersonalDetails $personalDetails = null;
     public ?Address $shippingAddress = null;
+    public ?CompanyDetails $shippingCompanyDetails = null;
     public ?string $shippingMethod = null;
+    public ?PersonalDetails $shippingPersonalDetails = null;
 
     // --- Identity ---
     public int $spaceId;
@@ -106,14 +108,16 @@ class TransactionContext
         $context->merchantReference = ($transaction->merchantReference ?? uniqid('rec_')) . '_R';
 
         // Fallback for customer ID and currency if missing (though they should be present now)
-        $context->customerId = $transaction->customerId ?? $transaction->personalDetails->emailAddress ?? 'guest';
+        $context->customerId = $transaction->customerId ?? $transaction->billingPersonalDetails->emailAddress ?? 'guest';
         $context->currencyCode = $transaction->currency ?? 'EUR';
 
         $context->token = $transaction->token;
         $context->billingAddress = $transaction->billingAddress;
         $context->shippingAddress = $transaction->shippingAddress;
-        $context->personalDetails = $transaction->personalDetails;
-        $context->companyDetails = $transaction->companyDetails;
+        $context->billingPersonalDetails = $transaction->billingPersonalDetails;
+        $context->billingCompanyDetails = $transaction->billingCompanyDetails;
+        $context->shippingPersonalDetails = $transaction->shippingPersonalDetails;
+        $context->shippingCompanyDetails = $transaction->shippingCompanyDetails;
         $context->lineItems = new LineItemCollection(...$transaction->lineItems);
 
         // Default language if not present in Transaction

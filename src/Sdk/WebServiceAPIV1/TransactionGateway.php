@@ -130,9 +130,9 @@ class TransactionGateway implements TransactionGatewayInterface
             'spaceId' => $context->spaceId,
         ]);
 
-        $sdkBillingAddress = $this->mapAddress($context->billingAddress, $context->personalDetails, $context->companyDetails);
+        $sdkBillingAddress = $this->mapAddress($context->billingAddress, $context->billingPersonalDetails, $context->billingCompanyDetails);
         $sdkShippingAddress = $context->shippingAddress
-            ? $this->mapAddress($context->shippingAddress, $context->personalDetails, $context->companyDetails)
+            ? $this->mapShippingAddress($context->shippingAddress, $context)
             : $sdkBillingAddress;
 
         $sdkLineItems = array_map([$this, 'mapLineItem'], $context->lineItems->all());
@@ -144,7 +144,7 @@ class TransactionGateway implements TransactionGatewayInterface
 
         $sdkTransactionCreate->setCurrency($context->currencyCode);
         $sdkTransactionCreate->setLanguage($context->language);
-        $sdkTransactionCreate->setCustomerEmailAddress($context->personalDetails?->emailAddress);
+        $sdkTransactionCreate->setCustomerEmailAddress($context->billingPersonalDetails?->emailAddress);
         $sdkTransactionCreate->setCustomerId($context->customerId);
         $sdkTransactionCreate->setMerchantReference($context->merchantReference);
         if ($context->invoiceMerchantReference !== null) {
@@ -494,6 +494,29 @@ class TransactionGateway implements TransactionGatewayInterface
     }
 
     /**
+     * Maps the shipping address with the shipping recipient's identity.
+     *
+     * The shipping identity is taken as a whole: when either shipping detail is
+     * set, both shipping details are used (a missing one stays empty). Only when
+     * neither is set does the shipping address carry the billing contact's
+     * details. This keeps a private recipient from inheriting the billing
+     * company, and vice versa.
+     *
+     * @param Address $shippingAddress The shipping address (geographic data).
+     * @param TransactionContext $context The context holding both identities.
+     * @return SdkAddressCreate The SDK address.
+     */
+    private function mapShippingAddress(Address $shippingAddress, TransactionContext $context): SdkAddressCreate
+    {
+        $hasShippingIdentity = $context->shippingPersonalDetails !== null
+            || $context->shippingCompanyDetails !== null;
+
+        return $hasShippingIdentity
+            ? $this->mapAddress($shippingAddress, $context->shippingPersonalDetails, $context->shippingCompanyDetails)
+            : $this->mapAddress($shippingAddress, $context->billingPersonalDetails, $context->billingCompanyDetails);
+    }
+
+    /**
      * Maps a domain Tax to an SDK TaxCreate.
      *
      * @param Tax $source The source tax.
@@ -588,12 +611,12 @@ class TransactionGateway implements TransactionGatewayInterface
         $sdkTransactionPending->setVersion($version);
 
         // Map the NEW data from the Context
-        $sdkTransactionPending->setBillingAddress($this->mapAddress($context->billingAddress, $context->personalDetails, $context->companyDetails));
-        $sdkTransactionPending->setShippingAddress($context->shippingAddress ? $this->mapAddress($context->shippingAddress, $context->personalDetails, $context->companyDetails) : null);
+        $sdkTransactionPending->setBillingAddress($this->mapAddress($context->billingAddress, $context->billingPersonalDetails, $context->billingCompanyDetails));
+        $sdkTransactionPending->setShippingAddress($context->shippingAddress ? $this->mapShippingAddress($context->shippingAddress, $context) : null);
         $sdkTransactionPending->setLineItems(array_map([$this, 'mapLineItem'], $context->lineItems->all()));
         $sdkTransactionPending->setCurrency($context->currencyCode);
         $sdkTransactionPending->setLanguage($context->language);
-        $sdkTransactionPending->setCustomerEmailAddress($context->personalDetails?->emailAddress);
+        $sdkTransactionPending->setCustomerEmailAddress($context->billingPersonalDetails?->emailAddress);
         $sdkTransactionPending->setCustomerId($context->customerId);
         $sdkTransactionPending->setMerchantReference($context->merchantReference);
         if ($context->invoiceMerchantReference !== null) {

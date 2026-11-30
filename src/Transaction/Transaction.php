@@ -35,9 +35,15 @@ class Transaction
     public ?Address $billingAddress = null;
 
     /**
-     * @var CompanyDetails|null The customer's corporate identity data.
+     * @var CompanyDetails|null The billing contact's corporate identity data.
      */
-    public ?CompanyDetails $companyDetails = null;
+    public ?CompanyDetails $billingCompanyDetails = null;
+
+    /**
+     * @var PersonalDetails|null The billing contact's personal identity data.
+     * Its email address is also the transaction's customer email address.
+     */
+    public ?PersonalDetails $billingPersonalDetails = null;
 
     /**
      * @var \DateTimeImmutable|null The date/time when the transaction was completed.
@@ -100,11 +106,6 @@ class Transaction
     public ?TransactionPaymentMethod $paymentMethod = null;
 
     /**
-     * @var PersonalDetails|null The customer's personal identity data.
-     */
-    public ?PersonalDetails $personalDetails = null;
-
-    /**
      * @var \DateTimeImmutable|null The date/time when the transaction started processing.
      */
     public ?\DateTimeImmutable $processingOn = null;
@@ -118,6 +119,16 @@ class Transaction
      * @var Address|null The shipping address.
      */
     public ?Address $shippingAddress = null;
+
+    /**
+     * @var CompanyDetails|null The shipping recipient's corporate identity data.
+     */
+    public ?CompanyDetails $shippingCompanyDetails = null;
+
+    /**
+     * @var PersonalDetails|null The shipping recipient's personal identity data.
+     */
+    public ?PersonalDetails $shippingPersonalDetails = null;
 
     /**
      * @var int The space ID.

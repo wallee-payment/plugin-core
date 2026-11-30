@@ -8,6 +8,7 @@ use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\Address\Address;
+use Wallee\PluginCore\Customer\CompanyDetails;
 use Wallee\PluginCore\Customer\PersonalDetails;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemCollection;
@@ -23,6 +24,7 @@ use Wallee\PluginCore\Transaction\TransactionEnvironment;
 use Wallee\PluginCore\Transaction\TransactionPaymentMethod;
 use Wallee\Sdk\ApiException;
 use Wallee\Sdk\Http\ConnectionException;
+use Wallee\Sdk\Model\Address as SdkAddress;
 use Wallee\Sdk\Model\FailureReason as SdkFailureReason;
 use Wallee\Sdk\Model\LineItem as SdkLineItemResponse;
 use Wallee\Sdk\Model\LineItemType as SdkLineItemType;
@@ -30,6 +32,7 @@ use Wallee\Sdk\Model\PaymentConnectorConfiguration as SdkPaymentConnectorConfigu
 use Wallee\Sdk\Model\PaymentMethodConfiguration as SdkConfiguration;
 use Wallee\Sdk\Model\Transaction as SdkTransaction;
 use Wallee\Sdk\Model\TransactionCreate as SdkTransactionCreate;
+use Wallee\Sdk\Model\TransactionPending as SdkTransactionPending;
 use Wallee\Sdk\Model\TransactionState as SdkTransactionState;
 use Wallee\Sdk\Service\TransactionIframeService as SdkTransactionIframeService;
 use Wallee\Sdk\Service\TransactionLightboxService as SdkTransactionLightboxService;
@@ -45,6 +48,23 @@ class TransactionGatewayTest extends TestCase
     private MockObject|SdkTransactionService $sdkTransactionService;
     private MockObject|Settings $settings;
 
+    private function buildContextWithBillingIdentityAndShippingAddress(): TransactionContext
+    {
+        $context = $this->buildMinimalContext();
+        $context->billingPersonalDetails = new PersonalDetails(
+            emailAddress: 'billing@example.com',
+            familyName: 'Biller',
+            givenName: 'Bill',
+        );
+        $context->billingCompanyDetails = new CompanyDetails(organizationName: 'Billing Co');
+
+        $context->shippingAddress = new Address();
+        $context->shippingAddress->city = 'Zurich';
+        $context->shippingAddress->country = 'CH';
+
+        return $context;
+    }
+
     private function buildMinimalContext(): TransactionContext
     {
         $context = new TransactionContext();
@@ -58,6 +78,17 @@ class TransactionGatewayTest extends TestCase
         $context->billingAddress->country = 'CH';
 
         return $context;
+    }
+
+    private function buildPendingSdkTransaction(int $id, int $version): SdkTransaction
+    {
+        $sdkTx = new SdkTransaction();
+        $sdkTx->setId($id);
+        $sdkTx->setLinkedSpaceId(123);
+        $sdkTx->setVersion($version);
+        $sdkTx->setState(SdkTransactionState::PENDING);
+
+        return $sdkTx;
     }
 
     /**
@@ -105,13 +136,89 @@ class TransactionGatewayTest extends TestCase
     }
 
     /**
+     * When only the shipping name is set, the shipping address must not
+     * inherit the billing company.
+     */
+    public function testCreateTransactionDoesNotInheritBillingCompanyWhenOnlyShippingNameIsSet(): void
+    {
+        $context = $this->buildContextWithBillingIdentityAndShippingAddress();
+        $context->shippingPersonalDetails = new PersonalDetails(familyName: 'Shipper', givenName: 'Sam');
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('create')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(function (SdkTransactionCreate $create) {
+                    $billing = $create->getBillingAddress();
+                    $shipping = $create->getShippingAddress();
+                    return $billing->getOrganizationName() === 'Billing Co'
+                        && $shipping->getFamilyName() === 'Shipper'
+                        && $shipping->getOrganizationName() === null;
+                }),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(786, 1));
+
+        $this->gateway->create($context);
+    }
+
+    /**
+     * When only the shipping company is set, the shipping address must not
+     * inherit the billing contact's name.
+     */
+    public function testCreateTransactionDoesNotInheritBillingNameWhenOnlyShippingCompanyIsSet(): void
+    {
+        $context = $this->buildContextWithBillingIdentityAndShippingAddress();
+        $context->shippingCompanyDetails = new CompanyDetails(organizationName: 'Shipping Co');
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('create')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(function (SdkTransactionCreate $create) {
+                    $billing = $create->getBillingAddress();
+                    $shipping = $create->getShippingAddress();
+                    return $billing->getFamilyName() === 'Biller'
+                        && $shipping->getOrganizationName() === 'Shipping Co'
+                        && $shipping->getFamilyName() === null
+                        && $shipping->getGivenName() === null;
+                }),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(787, 1));
+
+        $this->gateway->create($context);
+    }
+
+    /**
+     * create() must fall back to the billing identity for the shipping
+     * address when neither shipping detail is set.
+     */
+    public function testCreateTransactionFallsBackToBillingIdentityForShippingAddressWhenNotSet(): void
+    {
+        $context = $this->buildContextWithBillingIdentityAndShippingAddress();
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('create')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(function (SdkTransactionCreate $create) {
+                    $shipping = $create->getShippingAddress();
+                    return $shipping->getFamilyName() === 'Biller'
+                        && $shipping->getOrganizationName() === 'Billing Co';
+                }),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(783, 1));
+
+        $this->gateway->create($context);
+    }
+
+    /**
      * Verifies that a line item's discountIncludingTax is mapped onto the
      * SDK line item when set.
      */
     public function testCreateTransactionMapsDiscountIncludingTaxWhenSet(): void
     {
         $context = $this->buildMinimalContext();
-        $context->personalDetails = new PersonalDetails(emailAddress: 'test@example.com');
+        $context->billingPersonalDetails = new PersonalDetails(emailAddress: 'test@example.com');
 
         $item = new LineItem();
         $item->uniqueId = 'SKU-1';
@@ -151,7 +258,7 @@ class TransactionGatewayTest extends TestCase
     public function testCreateTransactionMapsInvoiceMerchantReferenceWhenSet(): void
     {
         $context = $this->buildMinimalContext();
-        $context->personalDetails = new PersonalDetails(emailAddress: 'test@example.com');
+        $context->billingPersonalDetails = new PersonalDetails(emailAddress: 'test@example.com');
         $context->invoiceMerchantReference = 'INV-001';
 
         $sdkTx = new SdkTransaction();
@@ -187,7 +294,7 @@ class TransactionGatewayTest extends TestCase
         $context->billingAddress = new Address();
         $context->billingAddress->city = 'Winterthur';
         $context->billingAddress->country = 'CH';
-        $context->personalDetails = new PersonalDetails(emailAddress: 'test@example.com');
+        $context->billingPersonalDetails = new PersonalDetails(emailAddress: 'test@example.com');
 
         $item = new LineItem();
         $item->uniqueId = 'SI-1';
@@ -223,7 +330,7 @@ class TransactionGatewayTest extends TestCase
     public function testCreateTransactionMapsMetaDataAndAllowedPaymentMethodConfigurationsWhenSet(): void
     {
         $context = $this->buildMinimalContext();
-        $context->personalDetails = new PersonalDetails(emailAddress: 'test@example.com');
+        $context->billingPersonalDetails = new PersonalDetails(emailAddress: 'test@example.com');
         $context->metaData = ['orderSource' => 'web'];
         $context->allowedPaymentMethodConfigurations = [111, 222];
 
@@ -254,7 +361,7 @@ class TransactionGatewayTest extends TestCase
     public function testCreateTransactionOmitsDiscountIncludingTaxWhenNull(): void
     {
         $context = $this->buildMinimalContext();
-        $context->personalDetails = new PersonalDetails(emailAddress: 'test@example.com');
+        $context->billingPersonalDetails = new PersonalDetails(emailAddress: 'test@example.com');
 
         $item = new LineItem();
         $item->uniqueId = 'SKU-1';
@@ -292,7 +399,7 @@ class TransactionGatewayTest extends TestCase
     public function testCreateTransactionOmitsInvoiceMerchantReferenceWhenNull(): void
     {
         $context = $this->buildMinimalContext();
-        $context->personalDetails = new PersonalDetails(emailAddress: 'test@example.com');
+        $context->billingPersonalDetails = new PersonalDetails(emailAddress: 'test@example.com');
 
         $sdkTx = new SdkTransaction();
         $sdkTx->setId(790);
@@ -318,7 +425,7 @@ class TransactionGatewayTest extends TestCase
     public function testCreateTransactionOmitsMetaDataAndAllowedPaymentMethodConfigurationsWhenEmpty(): void
     {
         $context = $this->buildMinimalContext();
-        $context->personalDetails = new PersonalDetails(emailAddress: 'test@example.com');
+        $context->billingPersonalDetails = new PersonalDetails(emailAddress: 'test@example.com');
 
         $sdkTx = new SdkTransaction();
         $sdkTx->setId(787);
@@ -336,6 +443,35 @@ class TransactionGatewayTest extends TestCase
                 }),
             )
             ->willReturn($sdkTx);
+
+        $this->gateway->create($context);
+    }
+
+    /**
+     * create() must use the shipping recipient's identity for the shipping
+     * address when the context provides it, instead of the billing identity.
+     */
+    public function testCreateTransactionUsesShippingSpecificIdentityForShippingAddressWhenSet(): void
+    {
+        $context = $this->buildContextWithBillingIdentityAndShippingAddress();
+        $context->shippingPersonalDetails = new PersonalDetails(familyName: 'Shipper', givenName: 'Sam');
+        $context->shippingCompanyDetails = new CompanyDetails(organizationName: 'Shipping Co');
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('create')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(function (SdkTransactionCreate $create) {
+                    $billing = $create->getBillingAddress();
+                    $shipping = $create->getShippingAddress();
+                    return $billing->getFamilyName() === 'Biller'
+                        && $billing->getOrganizationName() === 'Billing Co'
+                        && $shipping->getFamilyName() === 'Shipper'
+                        && $shipping->getGivenName() === 'Sam'
+                        && $shipping->getOrganizationName() === 'Shipping Co';
+                }),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(782, 1));
 
         $this->gateway->create($context);
     }
@@ -439,6 +575,51 @@ class TransactionGatewayTest extends TestCase
         $this->assertInstanceOf(TransactionEnvironment::class, $transaction->environment);
         $this->assertNull($transaction->environment->spaceViewId);
         $this->assertNull($transaction->environment->language);
+    }
+
+    /**
+     * find() must read the billing and shipping identities from their own
+     * addresses, so a stored transaction reports the shipping recipient and
+     * not the billing contact on its shipping side.
+     */
+    public function testFindMapsBillingAndShippingIdentitiesFromTheirOwnAddresses(): void
+    {
+        $spaceId = 123;
+        $transactionId = 456;
+
+        $sdkBilling = new SdkAddress();
+        $sdkBilling->setCity('Zurich');
+        $sdkBilling->setGivenName('Bill');
+        $sdkBilling->setFamilyName('Biller');
+        $sdkBilling->setEmailAddress('billing@example.com');
+        $sdkBilling->setOrganizationName('Billing Co');
+
+        $sdkShipping = new SdkAddress();
+        $sdkShipping->setCity('Lucerne');
+        $sdkShipping->setGivenName('Sam');
+        $sdkShipping->setFamilyName('Shipper');
+        $sdkShipping->setOrganizationName('Shipping Co');
+
+        $sdkTransaction = $this->buildPendingSdkTransaction($transactionId, 1);
+        $sdkTransaction->setBillingAddress($sdkBilling);
+        $sdkTransaction->setShippingAddress($sdkShipping);
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('read')
+            ->with($spaceId, $transactionId)
+            ->willReturn($sdkTransaction);
+
+        $transaction = $this->gateway->find($spaceId, $transactionId);
+
+        $this->assertSame('Zurich', $transaction->billingAddress->city);
+        $this->assertSame('Biller', $transaction->billingPersonalDetails->familyName);
+        $this->assertSame('billing@example.com', $transaction->billingPersonalDetails->emailAddress);
+        $this->assertSame('Billing Co', $transaction->billingCompanyDetails->organizationName);
+
+        $this->assertSame('Lucerne', $transaction->shippingAddress->city);
+        $this->assertSame('Shipper', $transaction->shippingPersonalDetails->familyName);
+        $this->assertSame('Sam', $transaction->shippingPersonalDetails->givenName);
+        $this->assertSame('Shipping Co', $transaction->shippingCompanyDetails->organizationName);
     }
 
     public function testFindMapsDiagnosticsAndTimeline(): void
@@ -758,5 +939,80 @@ class TransactionGatewayTest extends TestCase
             $this->assertTrue($e->isRetryable());
             $this->assertTrue($e->isConflict());
         }
+    }
+
+    /**
+     * update() applies the same rule as create(): a shipping name alone
+     * does not pull in the billing company.
+     */
+    public function testUpdateTransactionDoesNotInheritBillingCompanyWhenOnlyShippingNameIsSet(): void
+    {
+        $context = $this->buildContextWithBillingIdentityAndShippingAddress();
+        $context->shippingPersonalDetails = new PersonalDetails(familyName: 'Shipper', givenName: 'Sam');
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('update')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(function (SdkTransactionPending $pending) {
+                    $shipping = $pending->getShippingAddress();
+                    return $shipping->getFamilyName() === 'Shipper'
+                        && $shipping->getOrganizationName() === null;
+                }),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(788, 2));
+
+        $this->gateway->update(456, 1, $context);
+    }
+
+    /**
+     * update() must fall back to the billing identity for the shipping
+     * address when neither shipping detail is set.
+     */
+    public function testUpdateTransactionFallsBackToBillingIdentityForShippingAddressWhenNotSet(): void
+    {
+        $context = $this->buildContextWithBillingIdentityAndShippingAddress();
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('update')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(function (SdkTransactionPending $pending) {
+                    $shipping = $pending->getShippingAddress();
+                    return $shipping->getFamilyName() === 'Biller'
+                        && $shipping->getOrganizationName() === 'Billing Co';
+                }),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(785, 2));
+
+        $this->gateway->update(456, 1, $context);
+    }
+
+    /**
+     * update() must use the shipping recipient's identity for the shipping
+     * address, mirroring create().
+     */
+    public function testUpdateTransactionUsesShippingSpecificIdentityForShippingAddressWhenSet(): void
+    {
+        $context = $this->buildContextWithBillingIdentityAndShippingAddress();
+        $context->shippingPersonalDetails = new PersonalDetails(familyName: 'Shipper', givenName: 'Sam');
+        $context->shippingCompanyDetails = new CompanyDetails(organizationName: 'Shipping Co');
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('update')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(function (SdkTransactionPending $pending) {
+                    $billing = $pending->getBillingAddress();
+                    $shipping = $pending->getShippingAddress();
+                    return $billing->getFamilyName() === 'Biller'
+                        && $billing->getOrganizationName() === 'Billing Co'
+                        && $shipping->getFamilyName() === 'Shipper'
+                        && $shipping->getOrganizationName() === 'Shipping Co';
+                }),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(784, 2));
+
+        $this->gateway->update(456, 1, $context);
     }
 }

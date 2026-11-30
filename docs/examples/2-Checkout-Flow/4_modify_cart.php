@@ -3,6 +3,7 @@
 namespace MyPlugin\ExampleCheckoutImplementation;
 
 use Wallee\PluginCore\Address\Address;
+use Wallee\PluginCore\Customer\CompanyDetails;
 use Wallee\PluginCore\Customer\PersonalDetails;
 use Wallee\PluginCore\Examples\Common\FilePersistence;
 use Wallee\PluginCore\Examples\Common\TransactionIdLoader;
@@ -67,13 +68,32 @@ function create_base_context($spaceId, $txId, $ref): TransactionContext
     $context->billingAddress = $billing;
 
     // Identity data lives on the Customer domain objects, not the Address.
-    $context->personalDetails = new PersonalDetails(
+    $context->billingPersonalDetails = new PersonalDetails(
         emailAddress: 'test@example.com',
         familyName: 'Doe',
         givenName: 'John',
     );
+    $context->billingCompanyDetails = new CompanyDetails(organizationName: 'Doe Watches AG');
 
     return $context;
+}
+
+// Helper to print a contact as a postal block: name, company (only when set), address
+function print_contact(string $label, ?PersonalDetails $person, ?CompanyDetails $company, ?Address $address): void
+{
+    $lines = [
+        trim(($person?->givenName ?? '') . ' ' . ($person?->familyName ?? '')),
+        $company?->organizationName ?? '',
+        $address?->street ?? '',
+        trim(($address?->postcode ?? '') . ' ' . ($address?->city ?? '')),
+        $address?->country ?? '',
+    ];
+    $lines = array_values(array_filter($lines, fn (string $line) => $line !== ''));
+
+    echo "   [$label]\n";
+    foreach ($lines as $line) {
+        echo "     $line\n";
+    }
 }
 
 // Helper to fetch and print payment methods
@@ -173,6 +193,38 @@ try {
     $tx = $service->upsert($context, $persistence);
     echo " > Success. Total: 315.00 CHF. Tx ID: {$tx->id}\n";
     fetch_and_print_methods($service, (int)$spaceId, $tx->id);
+} catch (\Exception $e) {
+    exit(" > Error: " . $e->getMessage() . "\n");
+}
+
+echo " > Sometime later...\n";
+sleep(2);
+
+// ==================================================================================
+// UPDATE 4: SHIP TO A DIFFERENT RECIPIENT
+// ==================================================================================
+echo "\n--- [Update 4] Shipping the order to a private recipient ---\n";
+
+// The customer keeps the company as billing contact but sends the parcel to
+// someone else's home. The shipping recipient gets its own identity: with only
+// a name set, the shipping address carries no company (it does not inherit
+// "Doe Watches AG" from the billing side).
+$shipping = new Address();
+$shipping->street = 'Seestrasse 5';
+$shipping->city = 'Lucerne';
+$shipping->postcode = '6000';
+$shipping->country = 'CH';
+$context->shippingAddress = $shipping;
+$context->shippingPersonalDetails = new PersonalDetails(
+    familyName: 'Keller',
+    givenName: 'Peter',
+);
+
+try {
+    $tx = $service->upsert($context, $persistence);
+    echo " > Success. Tx ID: {$tx->id}\n";
+    print_contact('Billing', $tx->billingPersonalDetails, $tx->billingCompanyDetails, $tx->billingAddress);
+    print_contact('Shipping', $tx->shippingPersonalDetails, $tx->shippingCompanyDetails, $tx->shippingAddress);
 } catch (\Exception $e) {
     exit(" > Error: " . $e->getMessage() . "\n");
 }

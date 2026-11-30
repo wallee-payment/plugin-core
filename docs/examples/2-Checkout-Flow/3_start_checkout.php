@@ -69,10 +69,25 @@ $billing->country = 'CH';
 $context->billingAddress = $billing;
 
 // Identity data lives on the Customer domain objects, not the Address.
-$context->personalDetails = new PersonalDetails(
+$context->billingPersonalDetails = new PersonalDetails(
     emailAddress: 'test@example.com',
     familyName: 'Doe',
     givenName: 'John',
+);
+
+// Optional: a shipping address with its own recipient. Setting either
+// shippingPersonalDetails or shippingCompanyDetails makes the shipping address
+// use only the recipient's details (here: a name, no company). With neither
+// set, it carries the billing contact's name and company.
+$shipping = new Address();
+$shipping->street = 'Seestrasse 5';
+$shipping->city = 'Lucerne';
+$shipping->postcode = '6000';
+$shipping->country = 'CH';
+$context->shippingAddress = $shipping;
+$context->shippingPersonalDetails = new PersonalDetails(
+    familyName: 'Keller',
+    givenName: 'Peter',
 );
 
 $item = new LineItem();
