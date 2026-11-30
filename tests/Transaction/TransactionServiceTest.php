@@ -349,7 +349,7 @@ class TransactionServiceTest extends TestCase
         $context->failedUrl = new Url('https://example.com/fail');
 
         $context->billingAddress = new Address();
-        $context->personalDetails = new PersonalDetails(familyName: 'User', givenName: 'Test');
+        $context->billingPersonalDetails = new PersonalDetails(familyName: 'User', givenName: 'Test');
 
         // Mock Find
         $domainTx = new Transaction();
@@ -511,7 +511,7 @@ class TransactionServiceTest extends TestCase
         $context->successUrl = new Url('https://example.com/success');
         $context->failedUrl = new Url('https://example.com/fail');
         $context->billingAddress = new Address();
-        $context->personalDetails = new PersonalDetails(familyName: 'User', givenName: 'Test');
+        $context->billingPersonalDetails = new PersonalDetails(familyName: 'User', givenName: 'Test');
 
         // A domain exception that is not marked retryable: retrying would only repeat the rejection.
         $failure = new TransactionException(
@@ -556,7 +556,7 @@ class TransactionServiceTest extends TestCase
         $context->successUrl = new Url('https://example.com/success');
         $context->failedUrl = new Url('https://example.com/fail');
         $context->billingAddress = new Address();
-        $context->personalDetails = new PersonalDetails(familyName: 'User', givenName: 'Test');
+        $context->billingPersonalDetails = new PersonalDetails(familyName: 'User', givenName: 'Test');
 
         $conflict = (new TransactionException(
             '[409] The request conflicts with another request.',
@@ -604,7 +604,7 @@ class TransactionServiceTest extends TestCase
         $context->successUrl = new Url('https://example.com/success');
         $context->failedUrl = new Url('https://example.com/fail');
         $context->billingAddress = new Address();
-        $context->personalDetails = new PersonalDetails(familyName: 'User', givenName: 'Test');
+        $context->billingPersonalDetails = new PersonalDetails(familyName: 'User', givenName: 'Test');
 
         // A lost connection is retryable in general, but says nothing about the transaction itself.
         $failure = (new TransactionException(

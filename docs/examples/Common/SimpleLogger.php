@@ -8,9 +8,15 @@ use Wallee\PluginCore\Log\LoggerInterface;
 
 /**
  * A simple logger implementation that outputs to stdout.
+ *
+ * Debug messages are hidden by default; pass `debug: true` to show them.
  */
 class SimpleLogger implements LoggerInterface
 {
+    public function __construct(private readonly bool $debug = false)
+    {
+    }
+
     public function emergency(\Stringable|string $message, array $context = []): void
     {
         $this->log('EMERGENCY', $message, $context);
@@ -48,8 +54,9 @@ class SimpleLogger implements LoggerInterface
 
     public function debug(\Stringable|string $message, array $context = []): void
     {
-        // Uncomment to see verbose debug output, or keep enabled if preferred for examples
-        $this->log('DEBUG', $message, $context);
+        if ($this->debug) {
+            $this->log('DEBUG', $message, $context);
+        }
     }
 
     /**

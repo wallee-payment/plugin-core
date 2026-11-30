@@ -86,7 +86,7 @@ class TransactionGateway implements TransactionGatewayInterface
             $sdkTransactionPending->setVersion($sdkTransaction->getVersion());
 
             // V2: postPaymentTransactionsIdConfirm($id, $space, $transaction_pending)
-            $sdkConfirmed = $this->transactionsService->postPaymentTransactionsIdConfirm($transactionId, $spaceId, $sdkTransactionPending);
+            $sdkConfirmed = $this->transactionsService->postPaymentTransactionsIdConfirm($transactionId, $spaceId, $sdkTransactionPending, self::EXPAND);
             $this->logger->debug("Gateway: Transaction confirmed successfully.", [
                 'transactionId' => $transactionId,
                 'spaceId' => $spaceId,
@@ -117,9 +117,9 @@ class TransactionGateway implements TransactionGatewayInterface
             'spaceId' => $context->spaceId,
         ]);
 
-        $sdkBillingAddress = $this->mapAddress($context->billingAddress, $context->personalDetails, $context->companyDetails);
+        $sdkBillingAddress = $this->mapAddress($context->billingAddress, $context->billingPersonalDetails, $context->billingCompanyDetails);
         $sdkShippingAddress = $context->shippingAddress
-            ? $this->mapAddress($context->shippingAddress, $context->personalDetails, $context->companyDetails)
+            ? $this->mapShippingAddress($context->shippingAddress, $context)
             : $sdkBillingAddress;
 
         $sdkLineItems = array_map([$this, 'mapLineItem'], $context->lineItems->all());
@@ -131,8 +131,8 @@ class TransactionGateway implements TransactionGatewayInterface
 
         $sdkTransactionCreate->setCurrency($context->currencyCode);
         $sdkTransactionCreate->setLanguage($context->language);
-        if ($context->personalDetails?->emailAddress !== null) {
-            $sdkTransactionCreate->setCustomerEmailAddress($context->personalDetails->emailAddress);
+        if ($context->billingPersonalDetails?->emailAddress !== null) {
+            $sdkTransactionCreate->setCustomerEmailAddress($context->billingPersonalDetails->emailAddress);
         }
         $sdkTransactionCreate->setCustomerId($context->customerId);
         $sdkTransactionCreate->setMerchantReference($context->merchantReference);
@@ -182,7 +182,7 @@ class TransactionGateway implements TransactionGatewayInterface
 
         try {
             $this->logger->debug("Gateway: Sending CREATE request to SDK (postPaymentTransactions).");
-            $sdkTransaction = $this->transactionsService->postPaymentTransactions($context->spaceId, $sdkTransactionCreate);
+            $sdkTransaction = $this->transactionsService->postPaymentTransactions($context->spaceId, $sdkTransactionCreate, self::EXPAND);
             $this->logger->debug("Gateway: Transaction created successfully.", ['id' => $sdkTransaction->getId()]);
 
             return $this->mapToTransaction($sdkTransaction);
@@ -337,6 +337,29 @@ class TransactionGateway implements TransactionGatewayInterface
                 'Unable to fetch the payment URL.',
             );
         }
+    }
+
+    /**
+     * Maps the shipping address with the shipping recipient's identity.
+     *
+     * The shipping identity is taken as a whole: when either shipping detail is
+     * set, both shipping details are used (a missing one stays empty). Only when
+     * neither is set does the shipping address carry the billing contact's
+     * details. This keeps a private recipient from inheriting the billing
+     * company, and vice versa.
+     *
+     * @param Address $shippingAddress The shipping address (geographic data).
+     * @param TransactionContext $context The context holding both identities.
+     * @return SdkAddressCreate The SDK address.
+     */
+    private function mapShippingAddress(Address $shippingAddress, TransactionContext $context): SdkAddressCreate
+    {
+        $hasShippingIdentity = $context->shippingPersonalDetails !== null
+            || $context->shippingCompanyDetails !== null;
+
+        return $hasShippingIdentity
+            ? $this->mapAddress($shippingAddress, $context->shippingPersonalDetails, $context->shippingCompanyDetails)
+            : $this->mapAddress($shippingAddress, $context->billingPersonalDetails, $context->billingCompanyDetails);
     }
 
     /**
@@ -541,16 +564,16 @@ class TransactionGateway implements TransactionGatewayInterface
 
         // Map the NEW data from the Context
         if ($context->billingAddress) {
-            $sdkTransactionPending->setBillingAddress($this->mapAddress($context->billingAddress, $context->personalDetails, $context->companyDetails));
+            $sdkTransactionPending->setBillingAddress($this->mapAddress($context->billingAddress, $context->billingPersonalDetails, $context->billingCompanyDetails));
         }
         if ($context->shippingAddress) {
-            $sdkTransactionPending->setShippingAddress($this->mapAddress($context->shippingAddress, $context->personalDetails, $context->companyDetails));
+            $sdkTransactionPending->setShippingAddress($this->mapShippingAddress($context->shippingAddress, $context));
         }
         $sdkTransactionPending->setLineItems(array_map([$this, 'mapLineItem'], $context->lineItems->all()));
         $sdkTransactionPending->setCurrency($context->currencyCode);
         $sdkTransactionPending->setLanguage($context->language);
-        if ($context->personalDetails?->emailAddress !== null) {
-            $sdkTransactionPending->setCustomerEmailAddress($context->personalDetails->emailAddress);
+        if ($context->billingPersonalDetails?->emailAddress !== null) {
+            $sdkTransactionPending->setCustomerEmailAddress($context->billingPersonalDetails->emailAddress);
         }
         $sdkTransactionPending->setCustomerId($context->customerId);
         $sdkTransactionPending->setMerchantReference($context->merchantReference);
@@ -574,7 +597,7 @@ class TransactionGateway implements TransactionGatewayInterface
             $this->logger->debug("Gateway: Sending UPDATE request to SDK (patchPaymentTransactionsId).");
             // V2: patchPaymentTransactionsId
             // Arguments: $id, $space, $transaction_pending
-            $sdkTransaction = $this->transactionsService->patchPaymentTransactionsId($transactionId, $context->spaceId, $sdkTransactionPending);
+            $sdkTransaction = $this->transactionsService->patchPaymentTransactionsId($transactionId, $context->spaceId, $sdkTransactionPending, self::EXPAND);
             $this->logger->debug("Gateway: Transaction updated successfully.", ['state' => (string) $sdkTransaction->getState()]);
 
             return $this->mapToTransaction($sdkTransaction);

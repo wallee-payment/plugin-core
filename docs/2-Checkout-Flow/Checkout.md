@@ -12,7 +12,9 @@ It contains:
 * **Merchant Reference:** Your internal Order ID or Quote ID.
 * **Line Items:** Products, fees, shipping costs, and discounts.
 * **Billing/Shipping Address:** Geographic data (street, city, country, ...).
-* **Customer Identity:** `PersonalDetails` (name, email, date of birth, ...) and `CompanyDetails` (organization, tax numbers) — kept separate from the addresses.
+* **Customer Identity:** `PersonalDetails` (name, email, date of birth, ...) and `CompanyDetails` (organization, tax numbers) — kept separate from the addresses, once per address:
+  * `billingPersonalDetails` / `billingCompanyDetails` — the billing contact. Its email address is also the transaction's customer email address.
+  * `shippingPersonalDetails` / `shippingCompanyDetails` — the shipping recipient. Setting either one is enough for the shipping address to use the shipping recipient only (for example a name with no company). When both are left empty, the shipping address carries the billing contact's details.
 * **Settings:** Currency, Language, Success/Fail URLs (as `Url` value objects).
 
 **2. The "Upsert" Strategy**
@@ -187,7 +189,7 @@ $paymentUrl = $transactionService->getPaymentUrl($spaceId, $transaction->id)->va
 
 Once a transaction exists, the [Upsert Strategy](#core-concepts) above lets you re-read and update it instead of creating a duplicate — the "added a coupon, hit back" scenario.
 
-👉 **See this in action:** [4_modify_cart.php](../examples/2-Checkout-Flow/4_modify_cart.php), which re-reads a session's transaction and updates its line items.
+👉 **See this in action:** [4_modify_cart.php](../examples/2-Checkout-Flow/4_modify_cart.php), which re-reads a session's transaction, updates its line items, and finally sends the order to a different shipping recipient.
 
 ### What `upsert()` does with an existing transaction
 

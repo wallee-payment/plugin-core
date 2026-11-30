@@ -90,14 +90,25 @@ class Transaction
     public ?Address $shippingAddress = null;
 
     /**
-     * @var PersonalDetails|null The customer's personal identity data.
+     * @var PersonalDetails|null The billing contact's personal identity data.
+     * Its email address is also the transaction's customer email address.
      */
-    public ?PersonalDetails $personalDetails = null;
+    public ?PersonalDetails $billingPersonalDetails = null;
 
     /**
-     * @var CompanyDetails|null The customer's corporate identity data.
+     * @var CompanyDetails|null The billing contact's corporate identity data.
      */
-    public ?CompanyDetails $companyDetails = null;
+    public ?CompanyDetails $billingCompanyDetails = null;
+
+    /**
+     * @var PersonalDetails|null The shipping recipient's personal identity data.
+     */
+    public ?PersonalDetails $shippingPersonalDetails = null;
+
+    /**
+     * @var CompanyDetails|null The shipping recipient's corporate identity data.
+     */
+    public ?CompanyDetails $shippingCompanyDetails = null;
 
     /**
      * @var \DateTimeImmutable|null The date/time when the transaction was created.

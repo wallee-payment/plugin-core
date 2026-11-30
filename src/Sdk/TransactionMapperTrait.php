@@ -128,12 +128,14 @@ trait TransactionMapperTrait
 
         if ($sdkTransaction->getBillingAddress()) {
             $domain->billingAddress = $this->mapToAddress($sdkTransaction->getBillingAddress());
-            $domain->personalDetails = $this->mapToPersonalDetails($sdkTransaction->getBillingAddress());
-            $domain->companyDetails = $this->mapToCompanyDetails($sdkTransaction->getBillingAddress());
+            $domain->billingPersonalDetails = $this->mapToPersonalDetails($sdkTransaction->getBillingAddress());
+            $domain->billingCompanyDetails = $this->mapToCompanyDetails($sdkTransaction->getBillingAddress());
         }
 
         if ($sdkTransaction->getShippingAddress()) {
             $domain->shippingAddress = $this->mapToAddress($sdkTransaction->getShippingAddress());
+            $domain->shippingPersonalDetails = $this->mapToPersonalDetails($sdkTransaction->getShippingAddress());
+            $domain->shippingCompanyDetails = $this->mapToCompanyDetails($sdkTransaction->getShippingAddress());
         }
 
         // Snapshot of the context this transaction ran in, captured as-is so a stored

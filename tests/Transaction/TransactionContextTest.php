@@ -8,6 +8,9 @@ use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\SharedKernel\Url;
 use Wallee\PluginCore\Transaction\TransactionContext;
 use Wallee\PluginCore\Address\Address;
+use Wallee\PluginCore\Customer\CompanyDetails;
+use Wallee\PluginCore\Customer\PersonalDetails;
+use Wallee\PluginCore\Transaction\Transaction;
 
 class TransactionContextTest extends TestCase
 {
@@ -87,5 +90,33 @@ class TransactionContextTest extends TestCase
         $context->sanitize();
 
         $this->assertNull($context->shippingMethod);
+    }
+
+    /**
+     * fromTransaction() must carry the billing and shipping identities over
+     * unchanged, so a follow-up transaction keeps the shipping recipient.
+     */
+    public function testFromTransactionCopiesBillingAndShippingIdentities(): void
+    {
+        $billingPersonal = new PersonalDetails(emailAddress: 'billing@example.com', familyName: 'Biller');
+        $billingCompany = new CompanyDetails(organizationName: 'Billing Co');
+        $shippingPersonal = new PersonalDetails(familyName: 'Shipper', givenName: 'Sam');
+        $shippingCompany = new CompanyDetails(organizationName: 'Shipping Co');
+
+        $transaction = new Transaction();
+        $transaction->spaceId = 123;
+        $transaction->billingAddress = new Address();
+        $transaction->shippingAddress = new Address();
+        $transaction->billingPersonalDetails = $billingPersonal;
+        $transaction->billingCompanyDetails = $billingCompany;
+        $transaction->shippingPersonalDetails = $shippingPersonal;
+        $transaction->shippingCompanyDetails = $shippingCompany;
+
+        $context = TransactionContext::fromTransaction($transaction);
+
+        $this->assertSame($billingPersonal, $context->billingPersonalDetails);
+        $this->assertSame($billingCompany, $context->billingCompanyDetails);
+        $this->assertSame($shippingPersonal, $context->shippingPersonalDetails);
+        $this->assertSame($shippingCompany, $context->shippingCompanyDetails);
     }
 }
