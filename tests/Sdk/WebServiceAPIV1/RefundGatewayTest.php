@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Tests\Sdk\WebServiceAPIV1;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Refund\Exception\RefundException;
+use Wallee\PluginCore\Refund\LineItem\RefundLineItem;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItemCollection;
 use Wallee\PluginCore\Refund\Refund;
 use Wallee\PluginCore\Refund\RefundContext;
@@ -22,6 +24,7 @@ use Wallee\Sdk\Model\LabelDescriptor as SdkLabelDescriptor;
 use Wallee\Sdk\Model\Refund as SdkRefund;
 use Wallee\Sdk\Model\RefundCreate as SdkRefundCreate;
 use Wallee\Sdk\Model\RefundState;
+use Wallee\Sdk\Model\Transaction as SdkTransaction;
 use Wallee\Sdk\Service\RefundService as SdkRefundService;
 
 class RefundGatewayTest extends TestCase
@@ -30,6 +33,48 @@ class RefundGatewayTest extends TestCase
     private MockObject|LoggerInterface $logger;
     private MockObject|SdkRefundService $refundService;
     private MockObject|SdkProvider $sdkProvider;
+
+    /**
+     * A caller-supplied externalId is the idempotency key the API uses to
+     * recognise a retried refund instead of creating a duplicate, so it must
+     * reach the SDK payload unchanged rather than being replaced by a
+     * freshly generated one.
+     */
+    /**
+     * @return array<string, array{float|null}>
+     */
+    public static function refundAmountProvider(): array
+    {
+        return [
+            'a given amount is set' => [6.67],
+            'a null amount is left out, for the API to compute' => [null],
+        ];
+    }
+
+    private function sdkRefund(int $id, ?SdkTransaction $transaction): SdkRefund
+    {
+        $sdkRefund = new SdkRefund();
+        $sdkRefund->setId($id);
+        $sdkRefund->setAmount(10.0);
+        $sdkRefund->setExternalId("ext-{$id}");
+        $sdkRefund->setState(RefundState::SUCCESSFUL);
+        if ($transaction !== null) {
+            $sdkRefund->setTransaction($transaction);
+        }
+
+        return $sdkRefund;
+    }
+
+    private function sdkTransaction(int $id, ?string $currency): SdkTransaction
+    {
+        $transaction = new SdkTransaction();
+        $transaction->setId($id);
+        if ($currency !== null) {
+            $transaction->setCurrency($currency);
+        }
+
+        return $transaction;
+    }
 
     protected function setUp(): void
     {
@@ -45,6 +90,67 @@ class RefundGatewayTest extends TestCase
             $this->sdkProvider,
             $this->logger,
         );
+    }
+
+    public function testCurrencyIsMappedFromEmbeddedTransactionOnCreate(): void
+    {
+        $this->refundService->method('refund')->willReturn($this->sdkRefund(20, $this->sdkTransaction(2, 'CHF')));
+
+        $result = $this->gateway->refund(1, new RefundContext(
+            2,
+            10.0,
+            'ref-currency',
+            RefundType::MERCHANT_INITIATED_ONLINE,
+            new RefundLineItemCollection(),
+        ));
+
+        $this->assertSame('CHF', $result->currency);
+    }
+
+    public function testCurrencyIsMappedFromEmbeddedTransactionOnRead(): void
+    {
+        $this->refundService->method('read')->willReturn($this->sdkRefund(20, $this->sdkTransaction(2, 'EUR')));
+
+        $this->assertSame('EUR', $this->gateway->findById(1, 20)->currency);
+    }
+
+    public function testCurrencyIsMappedFromEmbeddedTransactionOnSearch(): void
+    {
+        $this->refundService->method('search')->willReturn([
+            $this->sdkRefund(20, $this->sdkTransaction(2, 'KWD')),
+            $this->sdkRefund(21, $this->sdkTransaction(2, 'KWD')),
+        ]);
+
+        $currencies = array_map(
+            static fn (Refund $refund): ?string => $refund->currency,
+            $this->gateway->findByTransaction(1, 2)->all(),
+        );
+
+        $this->assertSame(['KWD', 'KWD'], $currencies);
+    }
+
+    public function testCurrencyIsNullWhenTheEmbeddedTransactionIsMissing(): void
+    {
+        $this->refundService->method('search')->willReturn([$this->sdkRefund(20, null)]);
+        $this->refundService->method('refund')->willReturn($this->sdkRefund(21, null));
+
+        $this->assertNull($this->gateway->findByTransaction(1, 2)->first()->currency);
+        $this->assertNull($this->gateway->refund(1, new RefundContext(
+            2,
+            10.0,
+            'ref-no-transaction',
+            RefundType::MERCHANT_INITIATED_ONLINE,
+            new RefundLineItemCollection(),
+        ))->currency);
+    }
+
+    public function testCurrencyIsNullWhenTheTransactionReportsNoCurrency(): void
+    {
+        $this->refundService->method('read')->willReturn($this->sdkRefund(20, $this->sdkTransaction(2, null)));
+        $this->refundService->method('search')->willReturn([$this->sdkRefund(21, $this->sdkTransaction(2, null))]);
+
+        $this->assertNull($this->gateway->findById(1, 20)->currency);
+        $this->assertNull($this->gateway->findByTransaction(1, 2)->first()->currency);
     }
 
     public function testFindByTransactionMapsLabels(): void
@@ -206,12 +312,6 @@ class RefundGatewayTest extends TestCase
         $this->assertSame($createdOn->getTimestamp(), $result->createdOn->getTimestamp());
     }
 
-    /**
-     * A caller-supplied externalId is the idempotency key the API uses to
-     * recognise a retried refund instead of creating a duplicate, so it must
-     * reach the SDK payload unchanged rather than being replaced by a
-     * freshly generated one.
-     */
     public function testRefundForwardsCallerSuppliedExternalId(): void
     {
         $spaceId = 1;
@@ -336,5 +436,34 @@ class RefundGatewayTest extends TestCase
         } catch (RefundException $e) {
             $this->assertTrue($e->isRetryable());
         }
+    }
+
+    #[DataProvider('refundAmountProvider')]
+    public function testRefundSetsTheAmountOnlyWhenGiven(?float $amount): void
+    {
+        $context = new RefundContext(
+            2,
+            $amount,
+            'ref-1',
+            RefundType::MERCHANT_INITIATED_ONLINE,
+            new RefundLineItemCollection(new RefundLineItem('item-a', 2, 0.0)),
+        );
+
+        $sdkRefund = new SdkRefund();
+        $sdkRefund->setId(21);
+        $sdkRefund->setAmount(6.67);
+        $sdkRefund->setExternalId('ext-1');
+        $sdkRefund->setState(RefundState::SUCCESSFUL);
+
+        $this->refundService->expects($this->once())
+            ->method('refund')
+            ->with(
+                $this->equalTo(1),
+                $this->callback(fn (SdkRefundCreate $create) => $create->getAmount() === $amount
+                    && count($create->getReductions() ?? []) === 1),
+            )
+            ->willReturn($sdkRefund);
+
+        $this->assertSame(6.67, $this->gateway->refund(1, $context)->amount);
     }
 }

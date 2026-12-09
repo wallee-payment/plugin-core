@@ -79,7 +79,8 @@ try {
     foreach ($webhookService->getWebhookListeners((int)$spaceId, $myUrl->id) as $listener) {
         if ($listener->name === $config->name) {
             $myListener = $listener;
-            echo "Listener Found: ID=" . $listener->id . ", Name=" . $listener->name . "\n";
+            echo "Listener Found: ID=" . $listener->id . ", Name=" . $listener->name
+                . ", Signed payloads: " . ($listener->payloadSignatureEnabled ? 'yes' : 'no') . "\n";
             break;
         }
     }

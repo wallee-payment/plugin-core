@@ -56,7 +56,7 @@ function create_base_context($spaceId, $txId, $ref): TransactionContext
     $context->language = 'en-US';
     $context->transactionId = $txId;
 
-    $context->customerId = 'guest-123';
+    // A guest checkout: customerId stays null. Set it only for a customer with an account.
     $context->successUrl = new Url('https://example.com/success');
     $context->failedUrl = new Url('https://example.com/fail');
 

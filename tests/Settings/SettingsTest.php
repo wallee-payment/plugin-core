@@ -74,4 +74,27 @@ class SettingsTest extends TestCase
         $this->providerMock->method('getUserId')->willReturn(null);
         $this->settings->getUserId();
     }
+
+    public function testLineItemConsistencyCapDefaultsToTenMinorUnits(): void
+    {
+        $this->providerMock->method('getLineItemConsistencyMaxMinorUnits')->willReturn(null);
+
+        $this->assertSame(10, $this->settings->getLineItemConsistencyMaxMinorUnits());
+    }
+
+    public function testLineItemConsistencyCapRejectsANegativeValue(): void
+    {
+        $this->providerMock->method('getLineItemConsistencyMaxMinorUnits')->willReturn(-5);
+
+        $this->expectException(\InvalidArgumentException::class);
+
+        $this->settings->getLineItemConsistencyMaxMinorUnits();
+    }
+
+    public function testLineItemConsistencyCapReturnsTheConfiguredValue(): void
+    {
+        $this->providerMock->method('getLineItemConsistencyMaxMinorUnits')->willReturn(0);
+
+        $this->assertSame(0, $this->settings->getLineItemConsistencyMaxMinorUnits());
+    }
 }

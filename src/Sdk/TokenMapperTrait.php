@@ -29,6 +29,7 @@ trait TokenMapperTrait
 {
     use DateTimeMapperTrait;
     use LabelMapperTrait;
+    use StateMapperTrait;
 
     /**
      * Maps an SDK Token to a domain Token.
@@ -50,14 +51,14 @@ trait TokenMapperTrait
     {
         return new Token(
             id: (int)$sdkToken->getId(),
-            state: match ((string) $sdkToken->getState()) {
-                'ACTIVE' => TokenState::ACTIVE,
-                'CREATE' => TokenState::CREATE,
-                'DELETED' => TokenState::DELETED,
-                'DELETING' => TokenState::DELETING,
-                'INACTIVE' => TokenState::INACTIVE,
-                default => TokenState::ACTIVE,
-            },
+            // Unknown: INACTIVE, so a token in a state we do not understand is never charged.
+            state: $this->mapApiState(
+                TokenState::class,
+                $sdkToken->getState(),
+                TokenState::INACTIVE,
+                'token',
+                ['tokenId' => $sdkToken->getId(), 'spaceId' => $sdkToken->getLinkedSpaceId() ?? $spaceId],
+            ),
             spaceId: $sdkToken->getLinkedSpaceId() ?? $spaceId,
             version: $sdkToken->getVersion(),
             customerId: $sdkToken->getCustomerId(),

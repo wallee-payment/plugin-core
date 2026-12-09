@@ -91,6 +91,32 @@ final class CurrencyRoundingService
     }
 
     /**
+     * Formats an amount with at least the number of decimal places the given currency
+     * uses, and more when the amount has them, so it is never shown rounded.
+     *
+     * For values that are not amounts of money but are compared unrounded, such as a
+     * unit price: 3.335 in EUR stays '3.335' instead of '3.34', while 10.0 is '10.00'.
+     * Up to 8 decimal places are kept. Same plain-text format as {@see format()}.
+     *
+     * @param float $amount The amount to format.
+     * @param string $currencyCode A 3-letter ISO 4217 currency code (e.g. 'EUR', 'JPY').
+     */
+    public static function formatPrecise(float $amount, string $currencyCode): string
+    {
+        $decimals = self::decimalsFor($currencyCode);
+        $precise = number_format($amount, 8, '.', '');
+        if ($decimals === 0 && (float) $precise == round($amount)) {
+            return number_format($amount, 0, '.', '');
+        }
+
+        // Drop trailing zeros beyond the currency's decimals only.
+        [$whole, $fraction] = explode('.', $precise);
+        $fraction = rtrim($fraction, '0');
+
+        return $whole . '.' . str_pad($fraction, $decimals, '0');
+    }
+
+    /**
      * Rounds an amount to the correct number of decimal places for the given currency.
      *
      * @param float $amount The amount to round.

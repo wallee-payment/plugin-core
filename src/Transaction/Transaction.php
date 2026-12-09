@@ -98,6 +98,12 @@ class Transaction
     public ?string $merchantReference = null;
 
     /**
+     * @var array<string, string> The shop-defined key/value data stored on the transaction,
+     *      with every value as the string the API returns. Empty when none was stored.
+     */
+    public array $metaData = [];
+
+    /**
      * @var TransactionPaymentMethod|null The immutable snapshot of the payment method and
      * connector this transaction was processed with, as they were at processing time — not
      * the merchant's current payment method configuration. Null when the API reported no

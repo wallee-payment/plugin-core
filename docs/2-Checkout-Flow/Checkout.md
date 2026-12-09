@@ -15,6 +15,7 @@ It contains:
 * **Customer Identity:** `PersonalDetails` (name, email, date of birth, ...) and `CompanyDetails` (organization, tax numbers) — kept separate from the addresses, once per address:
   * `billingPersonalDetails` / `billingCompanyDetails` — the billing contact. Its email address is also the transaction's customer email address.
   * `shippingPersonalDetails` / `shippingCompanyDetails` — the shipping recipient. Setting either one is enough for the shipping address to use the shipping recipient only (for example a name with no company). When both are left empty, the shipping address carries the billing contact's details.
+* **Customer ID (optional):** `customerId` — your shop's own ID for a customer with an account. Saved payment methods are linked to this customer (see [Token](Token.md)), so set it only for customers with an account and leave it `null` for guests. Never use a shared placeholder such as `"guest"` or `"0"`: every guest would become the same customer and could be offered another guest's saved payment method. An empty or blank value is treated like `null`. Leaving it empty when updating a transaction does not remove a customer ID that the transaction already has.
 * **Settings:** Currency, Language, Success/Fail URLs (as `Url` value objects).
 
 **2. The "Upsert" Strategy**
@@ -129,6 +130,18 @@ $item->addTax(new Tax('VAT', 7.7)); // 7.7% VAT
 
 `$title` must be at least 2 characters — this is the one case that fails fast rather than silently truncating, since there's no sensible way to auto-correct a too-short title — and is capped at 40 characters if longer.
 
+### Line Items Must Match the Total
+
+Before a transaction is sent, its line items are checked against `TransactionContext::$expectedGrandTotal`, after rounding to the currency's precision:
+
+- **A small difference** is balanced with a `Rounding Adjustment` line item (unique ID `rounding-adjustment`), a fee or a discount depending on the direction. The cart is sent with that extra line. "Small" means up to **10 minor units of the transaction's currency**: 0.10 EUR or CHF, 10 JPY (which has no minor unit), 0.010 BHD or KWD (which have three decimals).
+- **A larger difference** throws a `TransactionException` and nothing is sent. So does any difference while line item consistency is turned off in your settings (`getLineItemConsistencyEnabled()` returning `false`).
+- **A negative total** (for example gift cards worth more than the cart) is capped at zero: discount lines are reduced so the line items add up to 0.00.
+
+If your shop's carts can legitimately end further off the total, for example because many lines are rounded one by one, raise the limit with `getLineItemConsistencyMaxMinorUnits()` in your settings provider. It returns the number of minor units (`50` allows 0.50 EUR, 50 JPY or 0.050 BHD); `null` keeps the default of 10, and a negative number is rejected with an `\InvalidArgumentException`.
+
+These checks apply to creating and updating the transaction alike, so `upsert()` sends the same cart whether it creates a transaction or updates the existing one. A cart rejected by them is your shop's error to fix: `upsert()` throws instead of creating a new transaction for it, and the transaction in your session is kept.
+
 ## Integration Guide
 
 ### Step 1: Implement Persistence
@@ -198,6 +211,7 @@ A transaction's data can only be changed while it is `PENDING`, before it is con
 * **The transaction is `PENDING`:** it is updated in place and the same transaction is returned.
 * **Another request changes the transaction at the same moment:** this happens when several requests of one checkout run in parallel (for example while the customer picks a shipping method). `upsert()` reads the transaction again and retries a few times, and does **not** create a second transaction. If the conflict persists, the existing transaction is returned unchanged, so the changes of that call are not applied. The next call, or the confirmation step, sends the current cart again.
 * **The transaction is no longer `PENDING`, cannot be found, or the update is rejected for another reason:** a new transaction is created and its ID is passed to your `TransactionPersistenceInterface`.
+* **The line items do not match the total:** see [Line Items Must Match the Total](#line-items-must-match-the-total). A small difference is balanced before the update is sent; a larger one throws, and no new transaction is created.
 
 Compare the returned transaction's ID with the one you had before: when it differs, a new transaction was created. Anything already shown to the customer for the old one, such as an Iframe or Lightbox, must be loaded again with the new transaction.
 
@@ -262,6 +276,57 @@ if ($transaction === null) {
 Both hold the values that were *used* for that one transaction rather than pointing at the merchant's live configuration. A merchant can rename a payment method, re-point it at another connector, replace its icon or disable it; a space view's branding and the shop's default language can change too. Copying the few values that were in effect means re-reading last year's order still describes the checkout the customer actually saw, and costs no extra API call.
 
 When you want *current* values instead — a payment method's present title, description or availability — use `paymentMethodId` to look the live configuration up via the [Payment Method](PaymentMethod.md) feature.
+
+## Searching Transactions
+
+`searchTransactions()` returns the transactions matching a `TransactionSearchCriteria`: a `limit`, a `sortField` and `sortOrder` (`'ASC'` or `'DESC'`, newest `id` first by default), and `filters`.
+
+A plain `'field' => value` entry in `filters` matches transactions whose field equals the value. For any other comparison, add a `SearchFilter` with a field, a `SearchOperator` and a value. Both forms can be mixed in one array, and every filter must match (they are combined with AND). Several `SearchFilter` entries may name the same field, for example both ends of a date range.
+
+Order numbers can be reused, for example after a shop reset. To find the transaction of order `10000123` without matching an old one with the same number, limit the search to the last 3 months:
+
+```php
+use Wallee\PluginCore\SharedKernel\SearchFilter;
+use Wallee\PluginCore\SharedKernel\SearchOperator;
+use Wallee\PluginCore\Transaction\TransactionSearchCriteria;
+
+$criteria = new TransactionSearchCriteria(
+    limit: 1,
+    filters: [
+        'merchantReference' => '10000123', // equality
+        new SearchFilter('createdOn', SearchOperator::GREATER_THAN, new \DateTimeImmutable('-3 months')),
+    ],
+);
+$transaction = $transactionService->searchTransactions($spaceId, $criteria)->first();
+```
+
+The operators:
+
+| `SearchOperator` | Matches when the field… | Value |
+|---|---|---|
+| `EQUALS` / `NOT_EQUALS` | equals / does not equal the value | required |
+| `EQUALS_IGNORE_CASE` / `NOT_EQUALS_IGNORE_CASE` | the same, ignoring upper and lower case | required |
+| `GREATER_THAN` / `GREATER_THAN_OR_EQUAL` | is greater (later) than / greater than or equal to the value | required, not a boolean |
+| `LESS_THAN` / `LESS_THAN_OR_EQUAL` | is less (earlier) than / less than or equal to the value | required, not a boolean |
+| `CONTAINS` / `NOT_CONTAINS` | contains / does not contain the text | required, a string |
+| `IS_NULL` / `IS_NOT_NULL` | has no value / has a value | none |
+
+A value is a string, number, boolean or `\DateTimeInterface`. Dates are compared including their time zone offset, so `new \DateTimeImmutable('-3 months')` means three months before now in your server's time zone. A `SearchFilter` whose value does not suit its operator throws an `\InvalidArgumentException` when you create it. Invoice searches take the same filters (see [Invoice](../3-Post-Payment/Invoice.md#finding-the-invoice-for-a-transaction)).
+
+## Meta Data
+
+`TransactionContext::$metaData` stores your own key/value data on the transaction when you create or update it — an ID from your shop that you need again later, for example. Every transaction you read back carries it in `$transaction->metaData`, so you don't have to keep a copy of it yourself:
+
+```php
+$context->metaData = ['shopPaymentMethodId' => '6001'];
+$transaction = $transactionService->upsert($context, $persistence);
+
+$shopPaymentMethodId = $transaction->metaData['shopPaymentMethodId'] ?? null; // '6001'
+```
+
+Values come back as strings, whatever type you set, and the array is empty when no meta data was stored. A recurring transaction created with `TransactionContext::fromTransaction()` keeps the original's meta data.
+
+See [3_start_checkout.php](../examples/2-Checkout-Flow/3_start_checkout.php) for a runnable script.
 
 ## Showing Why a Payment Failed
 

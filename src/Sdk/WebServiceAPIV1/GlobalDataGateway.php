@@ -288,7 +288,8 @@ class GlobalDataGateway implements GlobalDataGatewayInterface
         $this->logger->debug('Calling global data operation.', ['operation' => $operation]);
 
         try {
-            $response = $this->languageService->all();
+            // all() reads the SDK's bundled language list, which deserializes to empty models.
+            $response = $this->languageService->allWithHttpInfo()->getData();
         } catch (\Throwable $e) {
             $this->logger->error(
                 'Global data operation failed.',

@@ -274,6 +274,19 @@ class SdkProviderTest extends TestCase
         $this->assertTrue($wrapped->isRetryable());
     }
 
+    public function testWrapExceptionKeepsTheOriginalMessageWhenTheBodyHasNoMessage(): void
+    {
+        $wrapped = SdkProvider::wrapException(
+            new ApiException('[500] Server error', 500, [], '<html>Internal Server Error</html>'),
+            RefundException::class,
+            'refund',
+            [],
+            'The refund was rejected.',
+        );
+
+        $this->assertSame('Operation refund failed: [500] Server error', $wrapped->getMessage());
+    }
+
     public function testWrapExceptionMarksConnectionFailuresAsRetryable(): void
     {
         $wrapped = SdkProvider::wrapException(
@@ -303,6 +316,22 @@ class SdkProviderTest extends TestCase
         $this->assertTrue($wrapped->isRetryable());
     }
 
+    public function testWrapExceptionReadsTheApiMessageFromADecodedBody(): void
+    {
+        $body = new \stdClass();
+        $body->message = 'The refund requires a positive amount to refund.';
+
+        $wrapped = SdkProvider::wrapException(
+            new ApiException('[442] truncated', 442, [], $body),
+            RefundException::class,
+            'refund',
+            [],
+            'The refund was rejected.',
+        );
+
+        $this->assertSame('Operation refund failed: [442] The refund requires a positive amount to refund.', $wrapped->getMessage());
+    }
+
     public function testWrapExceptionTreatsApiRejectionsAsTerminal(): void
     {
         $wrapped = SdkProvider::wrapException(
@@ -330,6 +359,26 @@ class SdkProviderTest extends TestCase
         );
 
         $this->assertFalse($wrapped->isRetryable());
+    }
+
+    public function testWrapExceptionUsesTheApiMessageOfARejection(): void
+    {
+        $body = '{"date":"2026-12-08T11:38:05.606Z","id":"abc","message":"Only transactions in states AUTHORIZED, COMPLETED, FULFILL and DECLINE are allowed to be refunded."}';
+        $apiException = new ApiException('[422] Client error: `POST https://example.test/api/refunds` resulted in a `422 Unprocessable Entity` response: {"date":"2026-12-08T11:38:05.606Z","id":"abc","messag (truncated...)', 422, [], $body);
+
+        $wrapped = SdkProvider::wrapException(
+            $apiException,
+            RefundException::class,
+            'refund',
+            ['spaceId' => 42, 'transactionId' => 7],
+            'The refund was rejected.',
+        );
+
+        $this->assertSame(
+            'Operation refund failed for [spaceId=42, transactionId=7]: [422] Only transactions in states AUTHORIZED, COMPLETED, FULFILL and DECLINE are allowed to be refunded.',
+            $wrapped->getMessage(),
+        );
+        $this->assertSame($apiException, $wrapped->getPrevious());
     }
 
 }

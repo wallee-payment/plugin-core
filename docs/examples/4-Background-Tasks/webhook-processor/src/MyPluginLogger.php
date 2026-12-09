@@ -48,5 +48,4 @@ class MyPluginLogger implements LoggerInterface
     public function notice(\Stringable|string $message, array $context = []): void { $this->log('notice', $message, $context); }
     public function info(\Stringable|string $message, array $context = []): void { $this->log('info', $message, $context); }
     public function debug(\Stringable|string $message, array $context = []): void { $this->log('debug', $message, $context); }
-    public function __toString(): string { return ''; }
 }

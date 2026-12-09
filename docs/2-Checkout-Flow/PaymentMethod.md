@@ -9,7 +9,9 @@ The `PaymentMethod` domain provides a consolidated entity for both retrieving th
 > [!IMPORTANT]
 > This is **not** what you use to decide which payment methods to offer a customer at checkout. `PaymentMethodService` returns every method configured in the space, regardless of whether a given transaction is actually eligible for it (currency, amount, customer country, and integration mode all affect eligibility). For checkout, use `TransactionService::getAvailablePaymentMethods()` instead — see [Checkout & Transaction Flow](Checkout.md#available-payment-methods).
 
-The `$method->state` property is a strongly typed `Wallee\PluginCore\PaymentMethod\State` enum. Use `$method->state->value` when you need the string representation (e.g., for display or database storage). The valid states are: `ACTIVE`, `CREATE`, `DELETED`, `DELETING`, and `INACTIVE`.
+Each `PaymentMethod` is one payment method **configuration**. Besides `id` (the configuration ID), `spaceId`, `state`, `title`, `description`, `sortOrder` and `imageUrl`, it carries `paymentMethodId`: the ID of the payment method it configures (credit card, invoice, ...). Several configurations can configure the same payment method.
+
+The `$method->state` property is a strongly typed `Wallee\PluginCore\PaymentMethod\State` enum. Use `$method->state->value` when you need the string representation (e.g., for display or database storage). The valid states are: `ACTIVE`, `CREATE`, `DELETED`, `DELETING`, and `INACTIVE`. A payment method in a state this library does not know yet is reported as `INACTIVE`, so it is not offered, and a warning with the reported state is logged; the other payment methods are returned as usual.
 
 ## Usage
 
@@ -36,6 +38,23 @@ foreach ($methods as $method) {
 ```
 
 Passing the locales your shop displays is optional here, and it doesn't change what is returned. When one of them has no translation, `localize()` falls back to the text it has, and a `DEBUG` entry lists the locale and the affected payment method IDs. `getPaymentMethod()` and `synchronize()` take the same list as their last argument. On 0.2.x the same list decides which translations are fetched, so passing it keeps your code working unchanged on both lines.
+
+## One Payment Method per Payment Method Type
+
+Most plugins show each configuration as its own payment method. If your plugin instead offers one payment method per payment method type (one "Credit Card", one "Invoice", ...), restrict the transaction to the configurations of the type the customer chose. Pass its `paymentMethodId` as the last argument of `getPaymentMethods()`, ask for the `ACTIVE` configurations only, and use their IDs as the transaction's allowed payment method configurations:
+
+```php
+$configurations = $paymentMethodService->getPaymentMethods($spaceId, State::ACTIVE->value, [], $paymentMethodId);
+
+$context->allowedPaymentMethodConfigurations = array_map(
+    static fn (PaymentMethod $configuration): int => $configuration->id,
+    $configurations->all(),
+);
+```
+
+When the collection is empty, that payment method has no active configuration: don't offer it. Creating the transaction with an empty list would not restrict it at all.
+
+See [9_payment_method_per_type.php](../examples/2-Checkout-Flow/9_payment_method_per_type.php) for a runnable script.
 
 ## Synchronizing Payment Methods
 
@@ -83,3 +102,4 @@ Returns an empty string if `imageUrl` is `null`, and falls back to the full URL 
 
 - [1_list_payment_methods.php](../examples/2-Checkout-Flow/1_list_payment_methods.php): Fetches the available payment methods for a list of shop locales and prints each title and description per locale (see [Titles and Descriptions in Your Shop's Languages](#titles-and-descriptions-in-your-shops-languages)).
 - [2_synchronize_payment_methods.php](../examples/2-Checkout-Flow/2_synchronize_payment_methods.php): Retrieves methods and synchronizes them, with the shop's locales, into a sample repository (see [Synchronizing Payment Methods](#synchronizing-payment-methods) above).
+- [9_payment_method_per_type.php](../examples/2-Checkout-Flow/9_payment_method_per_type.php): Lists the payment methods in use with their active configurations, then restricts a transaction to the configurations of the chosen one (see [One Payment Method per Payment Method Type](#one-payment-method-per-payment-method-type)).

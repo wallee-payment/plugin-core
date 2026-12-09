@@ -8,9 +8,11 @@ use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\Address\Address;
 use Wallee\PluginCore\Customer\PersonalDetails;
+use Wallee\PluginCore\LineItem\Exception\LineItemConsistencyException;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
+use Wallee\PluginCore\LineItem\RoundingStrategy;
 use Wallee\PluginCore\Localization\LocalizedString;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\PaymentMethod\PaymentMethod;
@@ -39,6 +41,44 @@ class TransactionServiceTest extends TestCase
     private MockObject|TransactionPersistenceInterface $persistence;
     private TransactionService $service;
     private MockObject|Settings $settings;
+
+    private function adjustmentLines(TransactionContext $context): int
+    {
+        return count(array_filter(
+            $context->lineItems->all(),
+            static fn (LineItem $item): bool => $item->uniqueId === 'rounding-adjustment',
+        ));
+    }
+
+    /**
+     * The real consistency service, with rounding adjustments enabled, counting how often
+     * ensureConsistency() runs.
+     */
+    private function countingConsistencyService(int &$calls): LineItemConsistencyService
+    {
+        $this->settings->method('isLineItemConsistencyEnabled')->willReturn(true);
+        $this->settings->method('getLineItemRoundingStrategy')->willReturn(RoundingStrategy::BY_LINE_ITEM);
+        $this->settings->method('getLineItemConsistencyMaxMinorUnits')->willReturn(Settings::DEFAULT_LINE_ITEM_CONSISTENCY_MAX_MINOR_UNITS);
+
+        return new class ($this->settings, $this->logger, $calls) extends LineItemConsistencyService {
+            public function __construct(Settings $settings, LoggerInterface $logger, private int &$calls)
+            {
+                parent::__construct($settings, $logger);
+            }
+
+            public function ensureConsistency(
+                array $lineItems,
+                float $expectedTotal,
+                string $currencyCode,
+                ?int $spaceId = null,
+                ?int $transactionId = null,
+            ): LineItemCollection {
+                $this->calls++;
+
+                return parent::ensureConsistency($lineItems, $expectedTotal, $currencyCode, $spaceId, $transactionId);
+            }
+        };
+    }
 
     private function pendingTransaction(int $version): Transaction
     {
@@ -80,9 +120,9 @@ class TransactionServiceTest extends TestCase
         };
     }
 
-    private function serviceWithoutRetryDelay(): TransactionService
+    private function serviceWithoutRetryDelay(?LineItemConsistencyService $consistencyService = null): TransactionService
     {
-        return new class ($this->gateway, $this->consistencyService, $this->logger) extends TransactionService {
+        return new class ($this->gateway, $consistencyService ?? $this->consistencyService, $this->logger) extends TransactionService {
             protected function pause(int $delayMs): void
             {
             }
@@ -382,6 +422,30 @@ class TransactionServiceTest extends TestCase
         $this->assertEquals(-100.00, $context->lineItems->all()[1]->amountIncludingTax);
     }
 
+    public function testFallbackToCreateAfterTransactionLeftPendingSendsOneAdjustmentLine(): void
+    {
+        $calls = 0;
+        $context = $this->updateContext(expectedGrandTotal: 10.01, itemAmount: 10.00);
+
+        $this->gateway->method('find')->willReturn($this->transactionInState(State::AUTHORIZED));
+        $this->gateway->expects($this->never())->method('update');
+        $created = $this->pendingTransaction(1);
+        $created->id = 999;
+        $adjustments = null;
+        $this->gateway->expects($this->once())->method('create')
+            ->willReturnCallback(function (TransactionContext $context) use (&$adjustments, $created): Transaction {
+                $adjustments = $this->adjustmentLines($context);
+                return $created;
+            });
+        $this->persistence->expects($this->once())->method('persist')->with(999);
+
+        $result = $this->serviceWithoutRetryDelay($this->countingConsistencyService($calls))->upsert($context, $this->persistence);
+
+        $this->assertSame(999, $result->id);
+        $this->assertSame(1, $adjustments);
+        $this->assertSame(1, $calls);
+    }
+
     public function testFindTransactionPropagatesGatewayFailure(): void
     {
         $failure = $this->retryableFailure();
@@ -594,6 +658,8 @@ class TransactionServiceTest extends TestCase
         $context = new TransactionContext();
         $context->spaceId = 1;
         $context->transactionId = 123;
+        $context->currencyCode = 'CHF';
+        $context->expectedGrandTotal = 0.0;
 
         $transactionA = $this->pendingTransaction(5);
         $transactionB = $this->pendingTransaction(6);
@@ -633,6 +699,8 @@ class TransactionServiceTest extends TestCase
         $context = new TransactionContext();
         $context->spaceId = 1;
         $context->transactionId = 123;
+        $context->currencyCode = 'CHF';
+        $context->expectedGrandTotal = 0.0;
 
         $transaction = $this->pendingTransaction(5);
 
@@ -725,6 +793,8 @@ class TransactionServiceTest extends TestCase
         $context = new TransactionContext();
         $context->spaceId = 1;
         $context->transactionId = 123;
+        $context->currencyCode = 'CHF';
+        $context->expectedGrandTotal = 0.0;
 
         // Mock Find (Return Domain Object)
         $domainTx = new Transaction();
@@ -811,11 +881,43 @@ class TransactionServiceTest extends TestCase
         $this->assertEquals(999, $result->id);
     }
 
+    public function testUpdatePreparesTheContextOnceAcrossConflictRetries(): void
+    {
+        $calls = 0;
+        $context = $this->updateContext(expectedGrandTotal: 10.01, itemAmount: 10.00);
+        $conflict = (new TransactionException(
+            '[409] The request conflicts with another request.',
+            new LocalizedString('The request conflicts with another request.'),
+        ))->withConflict();
+
+        $this->gateway->method('find')->willReturnOnConsecutiveCalls(
+            $this->pendingTransaction(5),
+            $this->pendingTransaction(6),
+            $this->pendingTransaction(7),
+        );
+        $adjustmentsPerAttempt = [];
+        $this->gateway->expects($this->exactly(3))->method('update')
+            ->willReturnCallback(function (int $id, int $version, TransactionContext $context) use (&$adjustmentsPerAttempt, $conflict): Transaction {
+                $adjustmentsPerAttempt[] = $this->adjustmentLines($context);
+                if (count($adjustmentsPerAttempt) < 3) {
+                    throw $conflict;
+                }
+                return $this->pendingTransaction(8);
+            });
+
+        $this->serviceWithoutRetryDelay($this->countingConsistencyService($calls))->upsert($context, $this->persistence);
+
+        $this->assertSame([1, 1, 1], $adjustmentsPerAttempt);
+        $this->assertSame(1, $calls);
+    }
+
     public function testUpdateRetriesPauseForARandomTimeAroundTheBaseDelay(): void
     {
         $context = new TransactionContext();
         $context->spaceId = 1;
         $context->transactionId = 123;
+        $context->currencyCode = 'CHF';
+        $context->expectedGrandTotal = 0.0;
 
         $this->gateway->method('find')->willReturn($this->pendingTransaction(5));
         $this->gateway->expects($this->exactly(5))->method('update')->willThrowException(
@@ -833,12 +935,85 @@ class TransactionServiceTest extends TestCase
         }
     }
 
+    public function testUpdateWhoseLineItemsAreACentOffGetsTheAdjustmentLine(): void
+    {
+        $calls = 0;
+        $context = $this->updateContext(expectedGrandTotal: 10.01, itemAmount: 10.00);
+
+        $this->gateway->method('find')->willReturn($this->pendingTransaction(5));
+        $sent = null;
+        $this->gateway->expects($this->once())->method('update')
+            ->willReturnCallback(function (int $id, int $version, TransactionContext $context) use (&$sent): Transaction {
+                $sent = $context->lineItems->all();
+                return $this->pendingTransaction(6);
+            });
+        $this->gateway->expects($this->never())->method('create');
+
+        $this->serviceWithoutRetryDelay($this->countingConsistencyService($calls))->upsert($context, $this->persistence);
+
+        $this->assertCount(2, $sent);
+        $this->assertSame('rounding-adjustment', $sent[1]->uniqueId);
+        $this->assertEqualsWithDelta(0.01, $sent[1]->amountIncludingTax, 0.000001);
+        $this->assertSame(1, $calls);
+    }
+
+    public function testUpdateWhoseLineItemsAreTooFarOffThrowsWithoutFallingBackToCreate(): void
+    {
+        $calls = 0;
+        $context = $this->updateContext(expectedGrandTotal: 10.50, itemAmount: 10.00);
+
+        $this->gateway->expects($this->never())->method('find');
+        $this->gateway->expects($this->never())->method('update');
+        $this->gateway->expects($this->never())->method('create');
+        $this->persistence->expects($this->never())->method('persist');
+
+        try {
+            $this->serviceWithoutRetryDelay($this->countingConsistencyService($calls))->upsert($context, $this->persistence);
+            $this->fail('An update whose line items are too far off the total must be rejected.');
+        } catch (TransactionException $e) {
+            $this->assertInstanceOf(LineItemConsistencyException::class, $e->getPrevious());
+            $this->assertStringContainsString('exceeds safety threshold', $e->getMessage());
+        }
+
+        // The transaction ID is kept: the caller's session still points at its transaction.
+        $this->assertSame(123, $context->transactionId);
+    }
+
+    public function testUpdateWithNegativeTotalIsSanitisedAndValidated(): void
+    {
+        $calls = 0;
+        $context = $this->updateContext(expectedGrandTotal: -20.00, itemAmount: 80.00);
+        $discount = new LineItem();
+        $discount->uniqueId = 'discount-1';
+        $discount->quantity = 1;
+        $discount->type = LineItem::TYPE_DISCOUNT;
+        $discount->amountIncludingTax = -100.00;
+        $discount->unitPriceIncludingTax = -100.00;
+        $context->lineItems = new LineItemCollection(...[...$context->lineItems->all(), $discount]);
+
+        $this->gateway->method('find')->willReturn($this->pendingTransaction(5));
+        $sent = null;
+        $this->gateway->expects($this->once())->method('update')
+            ->willReturnCallback(function (int $id, int $version, TransactionContext $context) use (&$sent): Transaction {
+                $sent = $context->lineItems->all();
+                return $this->pendingTransaction(6);
+            });
+
+        $this->serviceWithoutRetryDelay($this->countingConsistencyService($calls))->upsert($context, $this->persistence);
+
+        $this->assertSame(0.0, $context->expectedGrandTotal);
+        $this->assertEqualsWithDelta(0.0, array_sum(array_map(fn (LineItem $item): float => $item->amountIncludingTax, $sent)), 0.000001);
+        $this->assertNotContains('rounding-adjustment', array_map(fn (LineItem $item): string => $item->uniqueId, $sent));
+        $this->assertSame(1, $calls);
+    }
+
     public function testUpsertWithNegativeTotalAutoFix(): void
     {
         $context = new TransactionContext();
         $context->spaceId = 1;
         $context->transactionId = 123;
         $context->expectedGrandTotal = -20.00;
+        $context->currencyCode = 'CHF';
 
         $item1 = new LineItem();
         $item1->amountIncludingTax = 80.00;
@@ -879,5 +1054,26 @@ class TransactionServiceTest extends TestCase
         $transaction->state = $state;
 
         return $transaction;
+    }
+
+    /** A context for updating transaction 123, with one product line. */
+    private function updateContext(float $expectedGrandTotal, float $itemAmount): TransactionContext
+    {
+        $item = new LineItem();
+        $item->uniqueId = 'product-1';
+        $item->quantity = 1;
+        $item->type = LineItem::TYPE_PRODUCT;
+        $item->amountIncludingTax = $itemAmount;
+        $item->unitPriceIncludingTax = $itemAmount;
+
+        $context = new TransactionContext();
+        $context->spaceId = 1;
+        $context->transactionId = 123;
+        $context->merchantReference = 'ORDER-1';
+        $context->currencyCode = 'CHF';
+        $context->expectedGrandTotal = $expectedGrandTotal;
+        $context->lineItems = new LineItemCollection($item);
+
+        return $context;
     }
 }

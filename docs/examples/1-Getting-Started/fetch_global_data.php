@@ -105,6 +105,12 @@ try {
     $languages = $globalData->getLanguages();
     echo "\nLanguages: " . count($languages) . "\n";
 
+    // Every entry carries its codes and name, read live from the Wallee Portal.
+    foreach (array_slice($languages->all(), 0, 3) as $language) {
+        $primary = $language->primaryOfGroup ? ' [primary]' : '';
+        echo "  {$language->ietfCode} — {$language->name} (ISO 639-1: {$language->iso2Code}){$primary}\n";
+    }
+
     // A shop usually stores 'en'; the Wallee Portal expects a concrete variant such as
     // 'en-US'. findPrimary() picks the variant flagged as primary for that code.
     foreach (['en', 'de', 'fr'] as $iso2Code) {

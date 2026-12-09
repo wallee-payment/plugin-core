@@ -25,6 +25,9 @@ readonly class PaymentMethod
      * @param LocalizedString $description The localized descriptions.
      * @param int $sortOrder The sort order for display purposes.
      * @param string|null $imageUrl The URL of the payment method image, if available.
+     * @param int|null $paymentMethodId The ID of the payment method this configuration
+     *        configures (credit card, invoice, ...). Several configurations can share one.
+     *        Null only when the object was built without it.
      */
     public function __construct(
         public int $id,
@@ -34,6 +37,7 @@ readonly class PaymentMethod
         public LocalizedString $description,
         public int $sortOrder,
         public ?string $imageUrl,
+        public ?int $paymentMethodId = null,
     ) {
     }
 
@@ -67,6 +71,9 @@ readonly class PaymentMethod
      * Generates a unique signature representing the current state of the payment method's
      * meaningful properties. This is used by the synchronization algorithm to detect
      * changes and prevent unnecessary database writes.
+     *
+     * $paymentMethodId is not part of it: a configuration's payment method never
+     * changes, so it would only make stored signatures differ after an upgrade.
      *
      * @return string The md5 hash of the state-relevant properties.
      */

@@ -12,6 +12,8 @@ use Wallee\PluginCore\LineItem\RoundingStrategy;
  */
 class Settings
 {
+    public const DEFAULT_LINE_ITEM_CONSISTENCY_MAX_MINOR_UNITS = 10;
+
     // Define our own dependency-free constants for log levels
     public const LOG_LEVEL_DEBUG = 'DEBUG';
     public const LOG_LEVEL_INFO = 'INFO';
@@ -54,6 +56,24 @@ class Settings
     {
         // Fallback is also PAYMENT_PAGE to be double safe
         return $this->provider->getIntegrationMode() ?? IntegrationMode::PAYMENT_PAGE;
+    }
+
+    /**
+     * The largest gap the rounding adjustment may balance, in minor units of the
+     * transaction's currency. Defaults to 10 if not set.
+     *
+     * @throws \InvalidArgumentException If the configured value is negative.
+     */
+    public function getLineItemConsistencyMaxMinorUnits(): int
+    {
+        $value = $this->provider->getLineItemConsistencyMaxMinorUnits() ?? self::DEFAULT_LINE_ITEM_CONSISTENCY_MAX_MINOR_UNITS;
+        if ($value < 0) {
+            throw new \InvalidArgumentException(
+                "The line item consistency cap must not be negative, {$value} given.",
+            );
+        }
+
+        return $value;
     }
 
     /**

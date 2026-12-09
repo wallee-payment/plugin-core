@@ -12,6 +12,7 @@ use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\WebServiceAPIV1\GlobalDataGateway;
 use Wallee\PluginCore\SharedKernel\CacheInterface;
+use Wallee\Sdk\ApiResponse;
 use Wallee\Sdk\Model\LabelDescriptor as SdkLabelDescriptor;
 use Wallee\Sdk\Model\LabelDescriptorGroup as SdkLabelDescriptorGroup;
 use Wallee\Sdk\Model\PaymentConnector as SdkPaymentConnector;
@@ -134,8 +135,8 @@ class GlobalDataGatewayTest extends TestCase
     }
 
     // ---------------------------------------------------------------------
-    // Every operation calls an unparameterised all() — this API is not paginated
-    // and not space-scoped.
+    // Every operation calls an unparameterised SDK read — this API is not paginated
+    // and not space-scoped. Languages use allWithHttpInfo(), the rest all().
     // ---------------------------------------------------------------------
 
     /**
@@ -150,6 +151,16 @@ class GlobalDataGatewayTest extends TestCase
             'label descriptors' => ['labelDescriptorService', 'getLabelDescriptors'],
             'label descriptor groups' => ['labelDescriptorGroupService', 'getLabelDescriptorGroups'],
         ];
+    }
+
+    private static function sdkMethod(string $sdkService): string
+    {
+        return $sdkService === 'languageService' ? 'allWithHttpInfo' : 'all';
+    }
+
+    private function sdkResult(string $sdkService, mixed $result): mixed
+    {
+        return $sdkService === 'languageService' ? new ApiResponse(200, [], $result) : $result;
     }
 
     protected function setUp(): void
@@ -175,6 +186,16 @@ class GlobalDataGatewayTest extends TestCase
             $this->sdkProvider,
             $this->logger,
         );
+    }
+
+    private function stubFailure(string $sdkService, \Throwable $exception): void
+    {
+        $this->{$sdkService}->method(self::sdkMethod($sdkService))->willThrowException($exception);
+    }
+
+    private function stubList(string $sdkService, mixed $result): void
+    {
+        $this->{$sdkService}->method(self::sdkMethod($sdkService))->willReturn($this->sdkResult($sdkService, $result));
     }
 
     public function testAMalformedEntryIsSkippedAndLoggedWithoutLosingTheRest(): void
@@ -243,9 +264,9 @@ class GlobalDataGatewayTest extends TestCase
     public function testEveryOperationCallsTheSdkWithNoParameters(string $sdkService, string $method): void
     {
         $this->{$sdkService}->expects($this->once())
-            ->method('all')
+            ->method(self::sdkMethod($sdkService))
             ->with()
-            ->willReturn([]);
+            ->willReturn($this->sdkResult($sdkService, []));
 
         $this->gateway->{$method}();
     }
@@ -253,7 +274,7 @@ class GlobalDataGatewayTest extends TestCase
     #[DataProvider('operationProvider')]
     public function testEveryOperationFailsWhenTheSdkDoesNotReturnAList(string $sdkService, string $method): void
     {
-        $this->{$sdkService}->method('all')->willReturn(null);
+        $this->stubList($sdkService, null);
 
         $this->logger->expects($this->once())
             ->method('error')
@@ -269,7 +290,7 @@ class GlobalDataGatewayTest extends TestCase
         string $method,
     ): void {
         $sdkException = new \Exception('SDK unavailable');
-        $this->{$sdkService}->method('all')->willThrowException($sdkException);
+        $this->stubFailure($sdkService, $sdkException);
 
         $this->logger->expects($this->once())
             ->method('error')
@@ -293,7 +314,7 @@ class GlobalDataGatewayTest extends TestCase
         string $sdkService,
         string $method,
     ): void {
-        $this->{$sdkService}->method('all')->willReturn([]);
+        $this->stubList($sdkService, []);
 
         $this->assertTrue($this->gateway->{$method}()->isEmpty());
     }
@@ -302,7 +323,7 @@ class GlobalDataGatewayTest extends TestCase
     public function testEveryWrappedFailureKeepsTheSdkExceptionAsPrevious(string $sdkService, string $method): void
     {
         $sdkException = new \Exception('SDK unavailable');
-        $this->{$sdkService}->method('all')->willThrowException($sdkException);
+        $this->stubFailure($sdkService, $sdkException);
 
         try {
             $this->gateway->{$method}();
@@ -432,7 +453,7 @@ class GlobalDataGatewayTest extends TestCase
 
     public function testGetLanguagesMapsEveryLanguageAndResolvesThePrimaryVariant(): void
     {
-        $this->languageService->method('all')->willReturn([
+        $this->stubList('languageService', [
             $this->makeSdkLanguage('en', 'en-GB', 'eng', 'English', 'GB', 'n != 1', false),
             $this->makeSdkLanguage('en', 'en-US', 'eng', 'English', 'US', 'n != 1', true),
         ]);
@@ -445,6 +466,18 @@ class GlobalDataGatewayTest extends TestCase
         $this->assertSame('en-US', $primary->ietfCode);
         $this->assertSame('US', $primary->countryCode);
         $this->assertSame('n != 1', $primary->pluralExpression);
+    }
+
+    public function testGetLanguagesReadsFromTheApiAndNeverFromTheBundledSdkList(): void
+    {
+        $this->languageService->expects($this->never())->method('all');
+        $this->languageService->expects($this->once())
+            ->method('allWithHttpInfo')
+            ->willReturn(new ApiResponse(200, [], [
+                $this->makeSdkLanguage('de', 'de-CH', 'deu', 'German', 'CH', 'n != 1', true),
+            ]));
+
+        $this->assertSame('de-CH', $this->gateway->getLanguages()->findPrimary('de')?->ietfCode);
     }
 
     public function testGetPaymentConnectorsMapsEveryConnector(): void

@@ -15,9 +15,14 @@ use Wallee\Sdk\Model\PaymentMethodConfiguration as SdkPaymentMethodConfiguration
  *
  * Centralizes locale-aware title/description resolution (delegated to LocalizedString)
  * so the transaction and payment-method gateways map configurations identically.
+ *
+ * Consuming classes must also use {@see \Wallee\PluginCore\Log\DomainLoggerTrait}:
+ * an unknown state is reported through the logger.
  */
 trait PaymentMethodMapperTrait
 {
+    use StateMapperTrait;
+
     /**
      * Logs, per requested locale, the configurations whose title lacks that language.
      *
@@ -85,11 +90,20 @@ trait PaymentMethodMapperTrait
         return new PaymentMethod(
             id: (int) $config->getId(),
             spaceId: (int) $config->getLinkedSpaceId(),
-            state: State::from((string) $config->getState()),
+            // Unknown: INACTIVE, so the configuration is not offered at checkout, and
+            // one configuration in a new state does not break the whole list.
+            state: $this->mapApiState(
+                State::class,
+                $config->getState(),
+                State::INACTIVE,
+                'payment method configuration',
+                ['paymentMethodId' => $config->getId(), 'spaceId' => $config->getLinkedSpaceId()],
+            ),
             title: new LocalizedString($config->getResolvedTitle() ?? $config->getName()),
             description: new LocalizedString($config->getResolvedDescription() ?? $config->getDescription()),
             sortOrder: (int) $config->getSortOrder(),
             imageUrl: $config->getResolvedImageUrl(),
+            paymentMethodId: $config->getPaymentMethod() !== null ? (int) $config->getPaymentMethod() : null,
         );
     }
 

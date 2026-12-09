@@ -21,9 +21,10 @@ interface WebhookManagementGatewayInterface
      * @param WebhookListenerEnum $entity The entity (e.g. Transaction).
      * @param array<string> $eventStates The list of states that trigger the event.
      * @param string $name
+     * @param bool $payloadSignatureEnabled Whether the listener sends signed payloads carrying the entity's state.
      * @return WebhookListener The created Webhook Listener.
      */
-    public function createListener(int $spaceId, int $webhookUrlId, WebhookListenerEnum $entity, array $eventStates, string $name, bool $notifyEveryChange = false): WebhookListener;
+    public function createListener(int $spaceId, int $webhookUrlId, WebhookListenerEnum $entity, array $eventStates, string $name, bool $notifyEveryChange = false, bool $payloadSignatureEnabled = true): WebhookListener;
     /**
      * Creates a webhook URL definition in the Wallee Portal.
      *
@@ -53,7 +54,8 @@ interface WebhookManagementGatewayInterface
     public function deleteUrl(int $spaceId, int $webhookUrlId): void;
 
     /**
-     * Gets all webhook listeners for a space, filtered by URL.
+     * Gets every webhook listener attached to a URL, reading as many pages as the API needs.
+     * Listeners that are deleted or being deleted are left out.
      *
      * @param int $spaceId
      * @param int $urlId
@@ -62,21 +64,33 @@ interface WebhookManagementGatewayInterface
     public function getWebhookListeners(int $spaceId, int $urlId): WebhookListenerCollection;
 
     /**
-     * Gets all webhook URLs for a space.
+     * Gets every webhook URL of a space in the given state, reading as many pages as the API needs.
      *
      * @param int $spaceId
-     * @param string|null $state
+     * @param string|null $state One of the State values; null for every URL that is not deleted or
+     *        being deleted. Pass 'DELETED' to read deleted URLs.
      * @return WebhookUrlCollection
      */
     public function getWebhookUrls(int $spaceId, ?string $state = 'ACTIVE'): WebhookUrlCollection;
 
     /**
-     * Lists webhook listeners in the Wallee Portal.
+     * Lists every webhook listener of a space, reading as many pages as the API needs. Listeners
+     * that are deleted or being deleted are left out.
      *
      * @param int $spaceId
      * @return WebhookListenerCollection
      */
     public function listListeners(int $spaceId): WebhookListenerCollection;
+
+    /**
+     * Switches signed payloads carrying the entity's state on or off for an existing webhook listener.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $listenerId The ID of the listener to update.
+     * @param bool $enabled Whether the listener should send signed payloads.
+     * @return WebhookListener The updated webhook listener.
+     */
+    public function setListenerPayloadSignature(int $spaceId, int $listenerId, bool $enabled): WebhookListener;
 
     /**
      * Updates an existing webhook listener.

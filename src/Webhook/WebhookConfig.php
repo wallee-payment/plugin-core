@@ -23,12 +23,14 @@ class WebhookConfig
      * @param string $name A unique internal name for this webhook.
      * @param WebhookListenerEnum $entity The entity type to listen to (e.g., Transaction).
      * @param array<string> $eventStates The list of states that trigger the event.
+     * @param bool $payloadSignatureEnabled Whether the listener sends signed payloads carrying the entity's state.
      */
     public function __construct(
         public readonly string $url,
         public readonly string $name,
         public readonly WebhookListenerEnum $entity,
         public readonly array $eventStates,
+        public readonly bool $payloadSignatureEnabled = true,
     ) {
     }
 }

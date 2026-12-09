@@ -27,6 +27,12 @@ class Refund
     public ?\DateTimeImmutable $createdOn = null;
 
     /**
+     * @var string|null The currency code of the amount (ISO 4217, e.g. 'EUR'): the
+     *      currency the transaction was charged in. Null if the API did not report it.
+     */
+    public ?string $currency = null;
+
+    /**
      * @var string
      */
     public string $externalId;

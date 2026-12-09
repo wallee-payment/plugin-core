@@ -9,8 +9,14 @@ use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\WebServiceAPIV1\InvoiceGateway;
+use Wallee\PluginCore\SharedKernel\SearchFilter;
+use Wallee\PluginCore\SharedKernel\SearchOperator;
 use Wallee\PluginCore\Transaction\Invoice\Exception\InvoiceException;
+use Wallee\PluginCore\Transaction\Invoice\InvoiceSearchCriteria;
 use Wallee\Sdk\ApiException;
+use Wallee\Sdk\Model\CriteriaOperator as SdkCriteriaOperator;
+use Wallee\Sdk\Model\EntityQuery as SdkEntityQuery;
+use Wallee\Sdk\Model\EntityQueryFilterType as SdkEntityQueryFilterType;
 use Wallee\Sdk\Model\LineItem as SdkLineItem;
 use Wallee\Sdk\Model\TransactionInvoice as SdkTransactionInvoice;
 use Wallee\Sdk\Service\TransactionInvoiceService as SdkTransactionInvoiceService;
@@ -90,5 +96,29 @@ class InvoiceGatewayTest extends TestCase
         $this->expectExceptionMessage('Transaction invoice 999 not found in space 1.');
 
         $this->gateway->get(1, 999);
+    }
+
+    public function testSearchForInvoicesOfATransactionThatAreNotCanceled(): void
+    {
+        $captured = null;
+        $this->invoiceService->expects($this->once())->method('search')
+            ->willReturnCallback(function (int $spaceId, SdkEntityQuery $query) use (&$captured): array {
+                $captured = $query;
+                return [$this->sdkInvoice(7)];
+            });
+
+        $result = $this->gateway->search(1, new InvoiceSearchCriteria(filters: [
+            'completion.lineItemVersion.transaction.id' => 1234,
+            new SearchFilter('state', SearchOperator::NOT_EQUALS, 'CANCELED'),
+        ]));
+
+        $this->assertCount(1, $result);
+        $this->assertSame(SdkEntityQueryFilterType::_AND, $captured->getFilter()->getType());
+        [$transaction, $state] = $captured->getFilter()->getChildren();
+        $this->assertSame(SdkCriteriaOperator::EQUALS, $transaction->getOperator());
+        $this->assertSame(1234, $transaction->getValue());
+        $this->assertSame('state', $state->getFieldName());
+        $this->assertSame(SdkCriteriaOperator::NOT_EQUALS, $state->getOperator());
+        $this->assertSame('CANCELED', $state->getValue());
     }
 }

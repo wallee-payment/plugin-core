@@ -9,6 +9,13 @@ use Wallee\PluginCore\Webhook\WebhookListener;
 
 class WebhookListenerTest extends TestCase
 {
+    public function testPayloadSignatureEnabledIsExposed(): void
+    {
+        $listener = new WebhookListener(100, 'Transaction Update', 1, ['AUTHORIZED'], payloadSignatureEnabled: true);
+
+        $this->assertTrue($listener->payloadSignatureEnabled);
+        $this->assertTrue(json_decode((string) $listener, true)['payloadSignatureEnabled']);
+    }
     public function testToString(): void
     {
         $listener = new WebhookListener(100, 'Transaction Update', 1, ['AUTHORIZED', 'COMPLETED']);
@@ -21,5 +28,6 @@ class WebhookListenerTest extends TestCase
         $this->assertEquals('Transaction Update', $decoded['name']);
         $this->assertEquals(1, $decoded['entityId']);
         $this->assertEquals(['AUTHORIZED', 'COMPLETED'], $decoded['entityStates']);
+        $this->assertFalse($decoded['payloadSignatureEnabled']);
     }
 }

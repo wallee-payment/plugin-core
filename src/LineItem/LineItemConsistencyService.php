@@ -18,7 +18,6 @@ class LineItemConsistencyService
     use DomainLoggerTrait;
     private const ADJUSTMENT_NAME = 'Rounding Adjustment';
     private const ADJUSTMENT_SKU = 'rounding-adjustment';
-    private const MAX_ALLOWED_DIFFERENCE = 0.10;
 
     public function __construct(
         private readonly Settings $settings,
@@ -113,14 +112,22 @@ class LineItemConsistencyService
             );
         }
 
-        // Safety Guard: A difference larger than 0.10 (10 cents) usually indicates
-        // a configuration error (e.g., missing tax, wrong currency) rather than
-        // a simple rounding error. Auto-correcting large amounts is risky for accounting.
-        if (abs($difference) > self::MAX_ALLOWED_DIFFERENCE) {
-            $msg = sprintf("Rounding difference (%f) exceeds safety threshold (%f). Aborting.", $difference, self::MAX_ALLOWED_DIFFERENCE);
+        // Safety Guard: A difference larger than a few minor units (10 by default:
+        // 0.10 EUR, 10 JPY, 0.010 BHD) usually indicates a configuration error
+        // (e.g., missing tax, wrong currency) rather than a simple rounding error.
+        // Auto-correcting large amounts is risky for accounting. Both sides are
+        // compared as whole minor units, so a gap exactly at the cap is allowed.
+        $decimals = CurrencyRoundingService::decimalsFor($currencyCode);
+        $maxMinorUnits = $this->settings->getLineItemConsistencyMaxMinorUnits();
+        $differenceMinorUnits = (int) round(abs($difference) * (10 ** $decimals));
+        if ($differenceMinorUnits > $maxMinorUnits) {
+            $threshold = number_format($maxMinorUnits / (10 ** $decimals), $decimals, '.', '');
+            $roundedDifference = number_format(CurrencyRoundingService::round($difference, $currencyCode), $decimals, '.', '');
+            $msg = "Rounding difference ({$roundedDifference} {$currencyCode}) exceeds safety threshold ({$threshold} {$currencyCode}). Aborting.";
             $this->logger->error("Rounding difference exceeds safety threshold; aborting.", [
                 'difference' => CurrencyRoundingService::round($difference, $currencyCode),
-                'threshold' => self::MAX_ALLOWED_DIFFERENCE,
+                'threshold' => (float) $threshold,
+                'currency' => $currencyCode,
                 'spaceId' => $spaceId,
                 'transactionId' => $transactionId,
             ]);

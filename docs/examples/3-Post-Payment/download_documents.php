@@ -19,8 +19,10 @@ use Wallee\PluginCore\Examples\Common\TransactionIdLoader;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
 use Wallee\PluginCore\Refund\RefundService;
 use Wallee\PluginCore\Sdk\WebServiceAPIV1\DocumentGateway;
+use Wallee\PluginCore\Sdk\WebServiceAPIV1\InvoiceGateway;
 use Wallee\PluginCore\Sdk\WebServiceAPIV1\RefundGateway;
 use Wallee\PluginCore\Sdk\WebServiceAPIV1\TransactionGateway;
+use Wallee\PluginCore\Transaction\Invoice\InvoiceService;
 use Wallee\PluginCore\Transaction\TransactionService;
 
 // 📖 Concept documentation: See docs/3-Post-Payment/Document.md
@@ -123,8 +125,9 @@ try {
     $consistencyService = new LineItemConsistencyService($settings, $logger);
     $transactionService = new TransactionService($transactionGateway, $consistencyService, $logger);
     $refundGateway = new RefundGateway($sdkProvider, $logger);
+    $invoiceService = new InvoiceService(new InvoiceGateway($sdkProvider, $logger), $logger);
 
-    $refundService = new RefundService($refundGateway, $transactionService, $logger);
+    $refundService = new RefundService($refundGateway, $transactionService, $invoiceService, $logger);
 
     // Use PluginCore RefundService to find refunds
     $refunds = $refundService->getRefunds((int)$spaceId, (int)$transactionId);

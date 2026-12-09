@@ -17,14 +17,21 @@ use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\WebServiceAPIV1\TransactionGateway;
 use Wallee\PluginCore\Settings\IntegrationMode;
 use Wallee\PluginCore\Settings\Settings;
+use Wallee\PluginCore\SharedKernel\SearchFilter;
+use Wallee\PluginCore\SharedKernel\SearchOperator;
 use Wallee\PluginCore\SharedKernel\Url;
 use Wallee\PluginCore\Transaction\Exception\TransactionException;
 use Wallee\PluginCore\Transaction\TransactionContext;
 use Wallee\PluginCore\Transaction\TransactionEnvironment;
 use Wallee\PluginCore\Transaction\TransactionPaymentMethod;
+use Wallee\PluginCore\Transaction\TransactionSearchCriteria;
 use Wallee\Sdk\ApiException;
 use Wallee\Sdk\Http\ConnectionException;
 use Wallee\Sdk\Model\Address as SdkAddress;
+use Wallee\Sdk\Model\CriteriaOperator as SdkCriteriaOperator;
+use Wallee\Sdk\Model\EntityQuery as SdkEntityQuery;
+use Wallee\Sdk\Model\EntityQueryFilterType as SdkEntityQueryFilterType;
+use Wallee\Sdk\Model\EntityQueryOrderByType as SdkEntityQueryOrderByType;
 use Wallee\Sdk\Model\FailureReason as SdkFailureReason;
 use Wallee\Sdk\Model\LineItem as SdkLineItemResponse;
 use Wallee\Sdk\Model\LineItemType as SdkLineItemType;
@@ -91,6 +98,20 @@ class TransactionGatewayTest extends TestCase
         return $sdkTx;
     }
 
+    private function captureTransactionSearch(TransactionSearchCriteria $criteria): SdkEntityQuery
+    {
+        $captured = null;
+        $this->sdkTransactionService->expects($this->once())->method('search')
+            ->willReturnCallback(function (int $spaceId, SdkEntityQuery $query) use (&$captured): array {
+                $captured = $query;
+                return [];
+            });
+
+        $this->gateway->search(1, $criteria);
+
+        return $captured;
+    }
+
     /**
      * @return array<string, array{0: IntegrationMode, 1: class-string, 2: string}>
      */
@@ -115,6 +136,18 @@ class TransactionGatewayTest extends TestCase
         ];
     }
 
+    /**
+     * @return array<string, array{0: ?string}>
+     */
+    public static function missingCustomerIdProvider(): array
+    {
+        return [
+            'null' => [null],
+            'empty' => [''],
+            'whitespace' => ['  '],
+        ];
+    }
+
     protected function setUp(): void
     {
         $this->sdkTransactionService = $this->createMock(SdkTransactionService::class);
@@ -133,6 +166,47 @@ class TransactionGatewayTest extends TestCase
             $this->logger,
             $this->settings,
         );
+    }
+
+    /**
+     * A guest has no customer ID: nothing is set, so guests never share one
+     * placeholder customer (and with it each other's saved payment methods).
+     */
+    #[DataProvider('missingCustomerIdProvider')]
+    public function testCreateLeavesCustomerIdUnsetWithoutOne(?string $customerId): void
+    {
+        $context = $this->buildMinimalContext();
+        $context->customerId = $customerId;
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('create')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(fn (SdkTransactionCreate $create) => $create->getCustomerId() === null),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(802, 1));
+
+        $this->gateway->create($context);
+    }
+
+    /**
+     * invoiceMerchantReference must also reach the SDK payload on update,
+     * mirroring the create() mapping.
+     */
+    public function testCreateSendsCustomerIdWhenSet(): void
+    {
+        $context = $this->buildMinimalContext();
+        $context->customerId = 'CUST-1';
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('create')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(fn (SdkTransactionCreate $create) => $create->getCustomerId() === 'CUST-1'),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(801, 1));
+
+        $this->gateway->create($context);
     }
 
     /**
@@ -744,6 +818,33 @@ class TransactionGatewayTest extends TestCase
         $this->assertSame(10.00, $transaction->lineItems[0]->discountIncludingTax);
     }
 
+    public function testFindMapsMetaData(): void
+    {
+        $sdkTransaction = new SdkTransaction();
+        $sdkTransaction->setId(456);
+        $sdkTransaction->setLinkedSpaceId(123);
+        $sdkTransaction->setState(SdkTransactionState::AUTHORIZED);
+        $sdkTransaction->setMetaData(['shopPaymentMethodId' => '6001', 'source' => 'checkout']);
+
+        $this->sdkTransactionService->method('read')->willReturn($sdkTransaction);
+
+        $transaction = $this->gateway->find(123, 456);
+
+        $this->assertSame(['shopPaymentMethodId' => '6001', 'source' => 'checkout'], $transaction->metaData);
+    }
+
+    public function testFindMapsMissingMetaDataToAnEmptyArray(): void
+    {
+        $sdkTransaction = new SdkTransaction();
+        $sdkTransaction->setId(456);
+        $sdkTransaction->setLinkedSpaceId(123);
+        $sdkTransaction->setState(SdkTransactionState::AUTHORIZED);
+
+        $this->sdkTransactionService->method('read')->willReturn($sdkTransaction);
+
+        $this->assertSame([], $this->gateway->find(123, 456)->metaData);
+    }
+
     /**
      * Verifies that a payment connector configuration without an embedded payment
      * method configuration still yields a snapshot, with the unavailable fields null.
@@ -844,6 +945,107 @@ class TransactionGatewayTest extends TestCase
         $this->gateway->find($spaceId, $transactionId);
     }
 
+    public function testSearchAllowsTwoFiltersOnOneFieldForARange(): void
+    {
+        $query = $this->captureTransactionSearch(new TransactionSearchCriteria(filters: [
+            new SearchFilter('createdOn', SearchOperator::GREATER_THAN_OR_EQUAL, new \DateTimeImmutable('2026-01-01T00:00:00Z')),
+            new SearchFilter('createdOn', SearchOperator::LESS_THAN, new \DateTimeImmutable('2026-02-01T00:00:00Z')),
+        ]));
+
+        $children = $query->getFilter()->getChildren();
+        $this->assertCount(2, $children);
+        $this->assertSame(['createdOn', 'createdOn'], array_map(static fn ($leaf) => $leaf->getFieldName(), $children));
+        $this->assertSame(
+            [SdkCriteriaOperator::GREATER_THAN_OR_EQUAL, SdkCriteriaOperator::LESS_THAN],
+            array_map(static fn ($leaf) => $leaf->getOperator(), $children),
+        );
+        $this->assertSame(
+            ['2026-01-01T00:00:00+00:00', '2026-02-01T00:00:00+00:00'],
+            array_map(static fn ($leaf) => $leaf->getValue(), $children),
+        );
+    }
+
+    public function testSearchForAMerchantReferenceCreatedAfterADateSendsBothConditionsAnded(): void
+    {
+        $since = new \DateTimeImmutable('2026-09-03T00:00:00+02:00');
+        $query = $this->captureTransactionSearch(new TransactionSearchCriteria(
+            limit: 5,
+            filters: [
+                'merchantReference' => '10000123',
+                new SearchFilter('createdOn', SearchOperator::GREATER_THAN, $since),
+            ],
+        ));
+
+        $root = $query->getFilter();
+        $this->assertSame(SdkEntityQueryFilterType::_AND, $root->getType());
+        [$reference, $created] = $root->getChildren();
+
+        $this->assertSame(SdkEntityQueryFilterType::LEAF, $reference->getType());
+        $this->assertSame('merchantReference', $reference->getFieldName());
+        $this->assertSame(SdkCriteriaOperator::EQUALS, $reference->getOperator());
+        $this->assertSame('10000123', $reference->getValue());
+
+        $this->assertSame(SdkEntityQueryFilterType::LEAF, $created->getType());
+        $this->assertSame('createdOn', $created->getFieldName());
+        $this->assertSame(SdkCriteriaOperator::GREATER_THAN, $created->getOperator());
+        $this->assertSame('2026-09-03T00:00:00+02:00', $created->getValue());
+
+        $this->assertSame(5, $query->getNumberOfEntities());
+    }
+
+    public function testSearchRejectsAListEntryThatIsNotASearchFilter(): void
+    {
+        $this->sdkTransactionService->expects($this->never())->method('search');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('Search filter #0 is neither a SearchFilter nor keyed by a field name.');
+
+        $this->gateway->search(1, new TransactionSearchCriteria(filters: ['FULFILL']));
+    }
+
+    public function testSearchSendsASingleFilterWithoutAnAndWrapper(): void
+    {
+        $query = $this->captureTransactionSearch(new TransactionSearchCriteria(filters: ['state' => 'FULFILL']));
+
+        $filter = $query->getFilter();
+        $this->assertSame(SdkEntityQueryFilterType::LEAF, $filter->getType());
+        $this->assertSame('state', $filter->getFieldName());
+        $this->assertSame(SdkCriteriaOperator::EQUALS, $filter->getOperator());
+    }
+
+    public function testSearchSendsNoValueForIsNull(): void
+    {
+        $query = $this->captureTransactionSearch(new TransactionSearchCriteria(filters: [
+            new SearchFilter('completedOn', SearchOperator::IS_NULL),
+        ]));
+
+        $filter = $query->getFilter();
+        $this->assertSame(SdkCriteriaOperator::IS_NULL, $filter->getOperator());
+        $this->assertNull($filter->getValue());
+    }
+
+    public function testSearchTurnsKeyValueEntriesIntoEqualityConditions(): void
+    {
+        $query = $this->captureTransactionSearch(new TransactionSearchCriteria(filters: [
+            'state' => 'FULFILL',
+            'customerId' => 'C-1',
+        ]));
+
+        $children = $query->getFilter()->getChildren();
+        $this->assertSame(SdkEntityQueryFilterType::_AND, $query->getFilter()->getType());
+        $this->assertSame([SdkCriteriaOperator::EQUALS, SdkCriteriaOperator::EQUALS], array_map(static fn ($leaf) => $leaf->getOperator(), $children));
+        $this->assertSame(['FULFILL', 'C-1'], array_map(static fn ($leaf) => $leaf->getValue(), $children));
+    }
+
+    public function testSearchWithoutFiltersSendsNoFilterAndKeepsSorting(): void
+    {
+        $query = $this->captureTransactionSearch(new TransactionSearchCriteria(sortField: 'createdOn', sortOrder: 'ASC'));
+
+        $this->assertNull($query->getFilter());
+        $this->assertSame('createdOn', $query->getOrderBys()[0]->getFieldName());
+        $this->assertSame(SdkEntityQueryOrderByType::ASC, $query->getOrderBys()[0]->getSorting());
+    }
+
     public function testUpdateDoesNotMarkGenericFailureAsRetryable(): void
     {
         $this->sdkTransactionService->method('update')
@@ -857,10 +1059,23 @@ class TransactionGatewayTest extends TestCase
         }
     }
 
-    /**
-     * invoiceMerchantReference must also reach the SDK payload on update,
-     * mirroring the create() mapping.
-     */
+    #[DataProvider('missingCustomerIdProvider')]
+    public function testUpdateLeavesCustomerIdUnsetWithoutOne(?string $customerId): void
+    {
+        $context = $this->buildMinimalContext();
+        $context->customerId = $customerId;
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('update')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(fn ($pending) => $pending->getCustomerId() === null),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(456, 2));
+
+        $this->gateway->update(456, 1, $context);
+    }
+
     public function testUpdateMapsInvoiceMerchantReferenceWhenSet(): void
     {
         $context = $this->buildMinimalContext();
@@ -939,6 +1154,22 @@ class TransactionGatewayTest extends TestCase
             $this->assertTrue($e->isRetryable());
             $this->assertTrue($e->isConflict());
         }
+    }
+
+    public function testUpdateSendsCustomerIdWhenSet(): void
+    {
+        $context = $this->buildMinimalContext();
+        $context->customerId = 'CUST-1';
+
+        $this->sdkTransactionService->expects($this->once())
+            ->method('update')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(fn ($pending) => $pending->getCustomerId() === 'CUST-1'),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(456, 2));
+
+        $this->gateway->update(456, 1, $context);
     }
 
     /**

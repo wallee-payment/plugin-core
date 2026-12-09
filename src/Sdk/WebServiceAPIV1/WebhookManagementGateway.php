@@ -4,24 +4,24 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Sdk\WebServiceAPIV1;
 
+use Wallee\PluginCore\Localization\LocalizedString;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Sdk\SdkProvider;
+use Wallee\PluginCore\Sdk\StateMapperTrait;
+use Wallee\PluginCore\SharedKernel\SearchFilter;
+use Wallee\PluginCore\SharedKernel\SearchOperator;
 use Wallee\PluginCore\Webhook\Enum\WebhookListener as WebhookListenerEnum;
 use Wallee\PluginCore\Webhook\Exception\WebhookManagementException;
+use Wallee\PluginCore\Webhook\State;
 use Wallee\PluginCore\Webhook\WebhookListener;
 use Wallee\PluginCore\Webhook\WebhookListenerCollection;
 use Wallee\PluginCore\Webhook\WebhookManagementGatewayInterface;
 use Wallee\PluginCore\Webhook\WebhookUrl;
 use Wallee\PluginCore\Webhook\WebhookUrlCollection;
 use Wallee\Sdk\Model\CreationEntityState as SdkCreationEntityState;
-use Wallee\Sdk\Model\CriteriaOperator as SdkCriteriaOperator;
 use Wallee\Sdk\Model\EntityQuery as SdkEntityQuery;
-use Wallee\Sdk\Model\EntityQueryFilter as SdkEntityQueryFilter;
-use Wallee\Sdk\Model\EntityQueryFilterType as SdkEntityQueryFilterType;
-use Wallee\Sdk\Model\EntityQueryOrderBy as SdkEntityQueryOrderBy;
-use Wallee\Sdk\Model\EntityQueryOrderByType as SdkEntityQueryOrderByType;
 use Wallee\Sdk\Model\WebhookListener as SdkWebhookListener;
 use Wallee\Sdk\Model\WebhookListenerCreate as SdkWebhookListenerCreate;
 use Wallee\Sdk\Model\WebhookListenerUpdate as SdkWebhookListenerUpdate;
@@ -41,6 +41,19 @@ use Wallee\Sdk\Service\WebhookUrlService as SdkWebhookUrlService;
 class WebhookManagementGateway implements WebhookManagementGatewayInterface
 {
     use DomainLoggerTrait;
+    use StateMapperTrait;
+
+    /**
+     * The most pages read for one list: 100,000 records. A list that does not end by then is
+     * refused rather than returned incomplete.
+     */
+    private const MAX_PAGES = 1000;
+
+    /**
+     * The most records the API returns per call.
+     */
+    private const PAGE_SIZE = 100;
+
     private SdkWebhookListenerService $webhookListenerService;
     private SdkWebhookUrlService $webhookUrlService;
 
@@ -66,7 +79,7 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
      *
      * @inheritDoc
      */
-    public function createListener(int $spaceId, int $webhookUrlId, WebhookListenerEnum $entity, array $eventStates, string $name, bool $notifyEveryChange = false): WebhookListener
+    public function createListener(int $spaceId, int $webhookUrlId, WebhookListenerEnum $entity, array $eventStates, string $name, bool $notifyEveryChange = false, bool $payloadSignatureEnabled = true): WebhookListener
     {
         $this->logger->debug("Creating Webhook Listener.", [
             'spaceId' => $spaceId,
@@ -74,6 +87,7 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
             'entity' => $entity->name,
             'eventStates' => $eventStates,
             'name' => $name,
+            'payloadSignatureEnabled' => $payloadSignatureEnabled,
         ]);
 
         try {
@@ -87,6 +101,7 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
             $listenerCreate->setEntityStates($eventStates);
             $listenerCreate->setState(SdkCreationEntityState::ACTIVE);
             $listenerCreate->setNotifyEveryChange($notifyEveryChange);
+            $listenerCreate->setEnablePayloadSignatureAndState($payloadSignatureEnabled);
 
             // The SDK create call returns the fully hydrated listener entity.
             $result = $this->webhookListenerService->create($spaceId, $listenerCreate);
@@ -188,6 +203,51 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
     }
 
     /**
+     * Reads every page of a search, in ID order, until a page comes back short.
+     *
+     * @template T
+     * @param callable(SdkEntityQuery): array<T> $search Runs the search for one page.
+     * @param array<array-key, string|int|float|bool|SearchFilter|null> $filters The conditions, AND-ed.
+     * @param string $operation The operation name, for the error.
+     * @param array<string, mixed> $context Identifies the list, for logs and the error.
+     * @return list<T> The records of all pages.
+     * @throws WebhookManagementException If the list does not end within the page cap.
+     */
+    private function fetchAllPages(callable $search, array $filters, string $operation, array $context): array
+    {
+        $records = [];
+
+        for ($page = 1; $page <= self::MAX_PAGES; $page++) {
+            $query = EntityQueryBuilder::build(self::PAGE_SIZE, 'id', 'ASC', $filters);
+            $query->setStartingEntity(count($records));
+            $data = array_values($search($query));
+            array_push($records, ...$data);
+
+            // The API reports no "has more": a page short of the page size is the last one.
+            if (count($data) < self::PAGE_SIZE) {
+                $this->logger->debug("Read every page of the list.", $context + [
+                    'operation' => $operation,
+                    'pages' => $page,
+                    'records' => count($records),
+                ]);
+
+                return $records;
+            }
+        }
+
+        $this->logger->error("List still continues after the page cap: refused rather than returned incomplete.", $context + [
+            'operation' => $operation,
+            'maxPages' => self::MAX_PAGES,
+            'records' => count($records),
+        ]);
+
+        throw new WebhookManagementException(
+            sprintf('Operation %s stopped after %d pages of %d records: the list did not end.', $operation, self::MAX_PAGES, self::PAGE_SIZE),
+            new LocalizedString('The webhook configuration could not be read completely.'),
+        );
+    }
+
+    /**
      * Gets listeners filtered by URL ID, returning typed WebhookListener DTOs.
      *
      * @inheritDoc
@@ -201,20 +261,16 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
         ]);
 
         try {
-            $query = new SdkEntityQuery();
-
-            $filter = new SdkEntityQueryFilter();
-            $filter->setFieldName('url.id');
-            $filter->setValue($urlId);
-            $filter->setOperator(SdkCriteriaOperator::EQUALS);
-            $filter->setType(SdkEntityQueryFilterType::LEAF);
-
-            $query->setFilter($filter);
-            $query->setNumberOfEntities(100);
-
-            $sdkListeners = $this->webhookListenerService->search($spaceId, $query);
+            $sdkListeners = $this->fetchAllPages(
+                fn (SdkEntityQuery $query): array => $this->webhookListenerService->search($spaceId, $query),
+                ['url.id' => $urlId, ...self::notDeletedFilters()],
+                'getWebhookListeners',
+                ['spaceId' => $spaceId, 'urlId' => $urlId],
+            );
 
             return new WebhookListenerCollection(...array_map([$this, 'mapToWebhookListener'], $sdkListeners));
+        } catch (WebhookManagementException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             $this->logger->error('Failed to fetch the webhook listeners.', ['spaceId' => $spaceId, 'urlId' => $urlId, 'exception' => $e]);
 
@@ -240,24 +296,16 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
         ]);
 
         try {
-            $query = new SdkEntityQuery();
-            $orderBy = new SdkEntityQueryOrderBy();
-            $orderBy->setFieldName('id');
-            $orderBy->setSorting(SdkEntityQueryOrderByType::DESC);
-            $query->setOrderBys([$orderBy]);
-
-            if ($state !== null) {
-                $filter = new SdkEntityQueryFilter();
-                $filter->setFieldName('state');
-                $filter->setValue($state);
-                $filter->setOperator(SdkCriteriaOperator::EQUALS);
-                $filter->setType(SdkEntityQueryFilterType::LEAF);
-                $query->setFilter($filter);
-            }
-
-            $sdkUrls = $this->webhookUrlService->search($spaceId, $query);
+            $sdkUrls = $this->fetchAllPages(
+                fn (SdkEntityQuery $query): array => $this->webhookUrlService->search($spaceId, $query),
+                $state !== null ? ['state' => $state] : self::notDeletedFilters(),
+                'getWebhookUrls',
+                ['spaceId' => $spaceId, 'state' => $state],
+            );
 
             return new WebhookUrlCollection(...array_map([$this, 'mapToWebhookUrl'], $sdkUrls));
+        } catch (WebhookManagementException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             $this->logger->error('Failed to fetch the webhook URLs.', ['spaceId' => $spaceId, 'exception' => $e]);
 
@@ -282,15 +330,16 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
         $this->logger->debug("Listing Webhook Listeners.", ['spaceId' => $spaceId]);
 
         try {
-            $query = new SdkEntityQuery();
-            $orderBy = new SdkEntityQueryOrderBy();
-            $orderBy->setFieldName('id');
-            $orderBy->setSorting(SdkEntityQueryOrderByType::DESC);
-            $query->setOrderBys([$orderBy]);
-
-            $sdkListeners = $this->webhookListenerService->search($spaceId, $query);
+            $sdkListeners = $this->fetchAllPages(
+                fn (SdkEntityQuery $query): array => $this->webhookListenerService->search($spaceId, $query),
+                self::notDeletedFilters(),
+                'listListeners',
+                ['spaceId' => $spaceId],
+            );
 
             return new WebhookListenerCollection(...array_map([$this, 'mapToWebhookListener'], $sdkListeners));
+        } catch (WebhookManagementException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             $this->logger->error('Failed to list the webhook listeners.', ['spaceId' => $spaceId, 'exception' => $e]);
 
@@ -319,6 +368,7 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
             name: (string)$sdkListener->getName(),
             entityId: (int)$sdkListener->getEntity(),
             entityStates: $sdkListener->getEntityStates() ?? [],
+            payloadSignatureEnabled: $sdkListener->getEnablePayloadSignatureAndState() === true,
         );
     }
 
@@ -336,8 +386,58 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
             id: (int)$sdkUrl->getId(),
             name: (string)$sdkUrl->getName(),
             url: (string)$sdkUrl->getUrl(),
-            state: (int)$sdkUrl->getState(),
+            // Unknown: INACTIVE, so the URL is neither reused nor taken for deleted.
+            state: $this->mapApiState(State::class, $sdkUrl->getState(), State::INACTIVE, 'webhook URL', ['webhookUrlId' => $sdkUrl->getId()]),
         );
+    }
+
+    /**
+     * The conditions that leave out records that are deleted or being deleted.
+     *
+     * @return list<SearchFilter>
+     */
+    private static function notDeletedFilters(): array
+    {
+        return [
+            new SearchFilter('state', SearchOperator::NOT_EQUALS, State::DELETING->value),
+            new SearchFilter('state', SearchOperator::NOT_EQUALS, State::DELETED->value),
+        ];
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function setListenerPayloadSignature(int $spaceId, int $listenerId, bool $enabled): WebhookListener
+    {
+        $this->logger->debug("Setting Webhook Listener payload signature.", [
+            'listenerId' => $listenerId,
+            'spaceId' => $spaceId,
+            'enabled' => $enabled,
+        ]);
+
+        try {
+            // Read the existing listener to retrieve the current version for optimistic locking.
+            $currentListener = $this->webhookListenerService->read($spaceId, $listenerId);
+
+            $update = new SdkWebhookListenerUpdate();
+            $update->setId($listenerId);
+            $update->setVersion($currentListener->getVersion());
+            $update->setEnablePayloadSignatureAndState($enabled);
+
+            $result = $this->webhookListenerService->update($spaceId, $update);
+
+            return $this->mapToWebhookListener($result);
+        } catch (\Throwable $e) {
+            $this->logger->error('Failed to set the webhook listener payload signature.', ['spaceId' => $spaceId, 'listenerId' => $listenerId, 'exception' => $e]);
+
+            throw SdkProvider::wrapException(
+                $e,
+                WebhookManagementException::class,
+                'setListenerPayloadSignature',
+                ['spaceId' => $spaceId, 'listenerId' => $listenerId],
+                'Failed to set the webhook listener payload signature.',
+            );
+        }
     }
 
     /**

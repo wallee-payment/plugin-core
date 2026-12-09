@@ -47,6 +47,23 @@ class CurrencyRoundingServiceTest extends TestCase
     /**
      * @return array<string, array{0: float, 1: string, 2: string}>
      */
+    public static function formatPreciseProvider(): array
+    {
+        return [
+            'EUR keeps 2 decimals when exact' => [10.0, 'EUR', '10.00'],
+            'EUR keeps a third decimal' => [3.335, 'EUR', '3.335'],
+            'EUR keeps up to 8 decimals' => [3.33333333, 'EUR', '3.33333333'],
+            'negative EUR keeps a third decimal' => [-3.335, 'EUR', '-3.335'],
+            'JPY has no decimals when whole' => [1500.0, 'JPY', '1500'],
+            'JPY keeps a fraction' => [33.5, 'JPY', '33.5'],
+            'KWD keeps 3 decimals' => [10.0, 'KWD', '10.000'],
+            'KWD keeps a fourth decimal' => [10.0005, 'KWD', '10.0005'],
+        ];
+    }
+
+    /**
+     * @return array<string, array{0: float, 1: string, 2: string}>
+     */
     public static function formatProvider(): array
     {
         return [
@@ -91,6 +108,12 @@ class CurrencyRoundingServiceTest extends TestCase
     public function testFormat(float $amount, string $currencyCode, string $expected): void
     {
         $this->assertSame($expected, CurrencyRoundingService::format($amount, $currencyCode));
+    }
+
+    #[DataProvider('formatPreciseProvider')]
+    public function testFormatPrecise(float $amount, string $currencyCode, string $expected): void
+    {
+        $this->assertSame($expected, CurrencyRoundingService::formatPrecise($amount, $currencyCode));
     }
 
     #[DataProvider('roundProvider')]

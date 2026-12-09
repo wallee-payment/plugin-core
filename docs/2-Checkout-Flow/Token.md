@@ -11,7 +11,7 @@ A **Token** is a secure reference to a customer's saved payment credentials — 
 
 - **Token**: The domain entity — `id`, `state`, `spaceId`, `customerId` (your shop's own customer reference), `customerIdentifier` (a customer-facing identifier, e.g. a masked card number), `createdOn`, and `version`. Provides `isChargeable()`.
 - **TokenVersion**: One version of a token's credentials — `id`, `token`, `state`, `name`, `linkedSpaceId`, plus two pairs of references: `connectorId`/`paymentMethodId` (the global *types*) and `connectorConfigurationId`/`paymentMethodConfigurationId` (the merchant's space-scoped *configuration*). Provides `isActive()`.
-- **State**: The token's lifecycle — `CREATE`, `ACTIVE`, `INACTIVE`, `DELETING`, `DELETED`.
+- **State**: The token's lifecycle — `CREATE`, `ACTIVE`, `INACTIVE`, `DELETING`, `DELETED`. A token in a state this library does not know yet is reported as `INACTIVE`, so it is never charged, and a warning with the reported state is logged.
 - **Version\State**: A version's lifecycle — `UNINITIALIZED`, `ACTIVE`, `OBSOLETE`.
 - **TokenizationMode**: Controls how a *transaction* requests tokenization at checkout (see Step 1 below).
 - **TokenService**: Creates tokens, reads their versions, and deletes them.
@@ -41,7 +41,7 @@ The available modes:
 
 ## Step 2: Creating the Token
 
-Once the payment completes, `TokenService::createTokenForTransaction()` turns the credentials the customer just used into a saved, chargeable token — linked to the customer via the `customerId` you set on the original `TransactionContext`, if you supplied one:
+Once the payment completes, `TokenService::createTokenForTransaction()` turns the credentials the customer just used into a saved, chargeable token — linked to the customer via the `customerId` you set on the original `TransactionContext`. Guest checkouts leave `customerId` empty, so their tokens belong to no customer:
 
 ```php
 try {

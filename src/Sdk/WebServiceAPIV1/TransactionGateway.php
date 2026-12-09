@@ -29,12 +29,6 @@ use Wallee\PluginCore\Transaction\TransactionGatewayInterface;
 use Wallee\PluginCore\Transaction\TransactionSearchCriteria;
 use Wallee\Sdk\ApiException;
 use Wallee\Sdk\Model\AddressCreate as SdkAddressCreate;
-use Wallee\Sdk\Model\CriteriaOperator as SdkCriteriaOperator;
-use Wallee\Sdk\Model\EntityQuery as SdkEntityQuery;
-use Wallee\Sdk\Model\EntityQueryFilter as SdkEntityQueryFilter;
-use Wallee\Sdk\Model\EntityQueryFilterType as SdkEntityQueryFilterType;
-use Wallee\Sdk\Model\EntityQueryOrderBy as SdkEntityQueryOrderBy;
-use Wallee\Sdk\Model\EntityQueryOrderByType as SdkEntityQueryOrderByType;
 use Wallee\Sdk\Model\LineItemAttributeCreate as SdkLineItemAttributeCreate;
 use Wallee\Sdk\Model\LineItemCreate as SdkLineItemCreate;
 use Wallee\Sdk\Model\LineItemType as SdkLineItemType;
@@ -145,7 +139,10 @@ class TransactionGateway implements TransactionGatewayInterface
         $sdkTransactionCreate->setCurrency($context->currencyCode);
         $sdkTransactionCreate->setLanguage($context->language);
         $sdkTransactionCreate->setCustomerEmailAddress($context->billingPersonalDetails?->emailAddress);
-        $sdkTransactionCreate->setCustomerId($context->customerId);
+        $customerId = $this->customerIdToSend($context);
+        if ($customerId !== null) {
+            $sdkTransactionCreate->setCustomerId($customerId);
+        }
         $sdkTransactionCreate->setMerchantReference($context->merchantReference);
         if ($context->invoiceMerchantReference !== null) {
             $sdkTransactionCreate->setInvoiceMerchantReference($context->invoiceMerchantReference);
@@ -206,6 +203,23 @@ class TransactionGateway implements TransactionGatewayInterface
                 'Unable to create transaction.',
             );
         }
+    }
+
+    /**
+     * Maps a domain LineItem to an SDK LineItemCreate.
+     *
+     * @param LineItem $source The source line item.
+     * @return SdkLineItemCreate The SDK line item.
+     */
+    /**
+     * The customer ID to send, or null when there is none: an empty or
+     * whitespace-only value must never become a customer shared by guests.
+     */
+    private function customerIdToSend(TransactionContext $context): ?string
+    {
+        $customerId = trim($context->customerId ?? '');
+
+        return $customerId === '' ? null : $customerId;
     }
 
     /**
@@ -430,12 +444,6 @@ class TransactionGateway implements TransactionGatewayInterface
         return $sdkAddressCreate;
     }
 
-    /**
-     * Maps a domain LineItem to an SDK LineItemCreate.
-     *
-     * @param LineItem $source The source line item.
-     * @return SdkLineItemCreate The SDK line item.
-     */
     private function mapLineItem(LineItem $source): SdkLineItemCreate
     {
         $source->sanitize();
@@ -538,44 +546,12 @@ class TransactionGateway implements TransactionGatewayInterface
     {
         $this->logger->debug("Gateway: Searching transactions.", ['spaceId' => $spaceId]);
 
-        $query = new SdkEntityQuery();
-
-        if ($criteria->limit !== null) {
-            $query->setNumberOfEntities($criteria->limit);
-        }
-
-        if ($criteria->sortField !== null) {
-            $orderBy = new SdkEntityQueryOrderBy();
-            $orderBy->setFieldName($criteria->sortField);
-            $orderBy->setSorting(
-                strtoupper($criteria->sortOrder) === 'ASC'
-                    ? SdkEntityQueryOrderByType::ASC
-                    : SdkEntityQueryOrderByType::DESC,
-            );
-            $query->setOrderBys([$orderBy]);
-        }
-
-        if (!empty($criteria->filters)) {
-            $filters = [];
-            foreach ($criteria->filters as $field => $value) {
-                $leaf = new SdkEntityQueryFilter();
-                $leaf->setFieldName($field);
-                /** @var mixed $value */
-                $leaf->setValue($value);
-                $leaf->setOperator(SdkCriteriaOperator::EQUALS);
-                $leaf->setType(SdkEntityQueryFilterType::LEAF);
-                $filters[] = $leaf;
-            }
-
-            if (count($filters) === 1) {
-                $query->setFilter($filters[0]);
-            } elseif (count($filters) > 1) {
-                $root = new SdkEntityQueryFilter();
-                $root->setType(SdkEntityQueryFilterType::_AND);
-                $root->setChildren($filters);
-                $query->setFilter($root);
-            }
-        }
+        $query = EntityQueryBuilder::build(
+            $criteria->limit,
+            $criteria->sortField,
+            $criteria->sortOrder,
+            $criteria->filters,
+        );
 
         try {
             $results = $this->transactionService->search($spaceId, $query);
@@ -617,7 +593,10 @@ class TransactionGateway implements TransactionGatewayInterface
         $sdkTransactionPending->setCurrency($context->currencyCode);
         $sdkTransactionPending->setLanguage($context->language);
         $sdkTransactionPending->setCustomerEmailAddress($context->billingPersonalDetails?->emailAddress);
-        $sdkTransactionPending->setCustomerId($context->customerId);
+        $customerId = $this->customerIdToSend($context);
+        if ($customerId !== null) {
+            $sdkTransactionPending->setCustomerId($customerId);
+        }
         $sdkTransactionPending->setMerchantReference($context->merchantReference);
         if ($context->invoiceMerchantReference !== null) {
             $sdkTransactionPending->setInvoiceMerchantReference($context->invoiceMerchantReference);
