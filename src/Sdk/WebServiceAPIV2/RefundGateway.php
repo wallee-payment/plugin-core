@@ -20,6 +20,7 @@ use Wallee\PluginCore\Sdk\LabelMapperTrait;
 use Wallee\PluginCore\Sdk\LineItemMapperTrait;
 use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\SearchPaginationTrait;
+use Wallee\PluginCore\Sdk\StateMapperTrait;
 use Wallee\Sdk\Model\LineItemReductionCreate as SdkLineItemReductionCreate;
 use Wallee\Sdk\Model\Refund as SdkRefund;
 use Wallee\Sdk\Model\RefundCreate as SdkRefundCreate;
@@ -35,10 +36,11 @@ class RefundGateway implements RefundGatewayInterface
     use LabelMapperTrait;
     use LineItemMapperTrait;
     use SearchPaginationTrait;
+    use StateMapperTrait;
     /**
      * Related entities this API omits from a refund unless they are expanded.
      */
-    private const EXPAND = ['labels', 'lineItems', 'reducedLineItems'];
+    private const EXPAND = ['labels', 'lineItems', 'reducedLineItems', 'transaction'];
 
     private SdkRefundService $sdkRefundService;
 
@@ -110,7 +112,10 @@ class RefundGateway implements RefundGatewayInterface
         try {
             $sdkRefundCreate = new SdkRefundCreate();
             $sdkRefundCreate->setTransaction($context->transactionId);
-            $sdkRefundCreate->setAmount($context->amount);
+            // Without an amount, the API computes it from the line item reductions.
+            if ($context->amount !== null) {
+                $sdkRefundCreate->setAmount($context->amount);
+            }
             $sdkRefundCreate->setMerchantReference($context->merchantReference);
             // Use the caller-supplied idempotency key when given, so a retried
             // refund (e.g. after a timeout) is recognised by the API as the
@@ -152,7 +157,7 @@ class RefundGateway implements RefundGatewayInterface
                 'reductions_count' => count($sdkRefundCreate->getReductions() ?? []),
             ]);
 
-            $sdkRefund = $this->sdkRefundService->postPaymentRefunds($spaceId, $sdkRefundCreate);
+            $sdkRefund = $this->sdkRefundService->postPaymentRefunds($spaceId, $sdkRefundCreate, self::EXPAND);
 
             $this->logger->debug("Refund created successfully.", [
                 'refundId' => $sdkRefund->getId(),
@@ -222,16 +227,18 @@ class RefundGateway implements RefundGatewayInterface
         $refund->amount = (float)$sdkRefund->getAmount();
         $refund->transactionId = $transactionId;
         $refund->externalId = $sdkRefund->getExternalId();
+        // A refund is always in the currency of its transaction; the API reports it only
+        // when the transaction is expanded.
+        $refund->currency = $sdkRefund->getTransaction()?->getCurrency();
 
-        $refund->state = match ((string)$sdkRefund->getState()) {
-            'CREATE' => StateEnum::CREATE,
-            'SCHEDULED' => StateEnum::SCHEDULED,
-            'PENDING' => StateEnum::PENDING,
-            'MANUAL_CHECK' => StateEnum::MANUAL_CHECK,
-            'FAILED' => StateEnum::FAILED,
-            'SUCCESSFUL' => StateEnum::SUCCESSFUL,
-            default => StateEnum::PENDING, // Safe fallback
-        };
+        // Unknown: PENDING, so the refund is not reported as successful.
+        $refund->state = $this->mapApiState(
+            StateEnum::class,
+            $sdkRefund->getState(),
+            StateEnum::PENDING,
+            'refund',
+            ['refundId' => $sdkRefund->getId(), 'transactionId' => $transactionId],
+        );
 
         $reason = $sdkRefund->getFailureReason();
         if ($reason !== null) {

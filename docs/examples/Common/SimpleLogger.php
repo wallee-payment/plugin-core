@@ -67,9 +67,4 @@ class SimpleLogger implements LoggerInterface
         $ctx = empty($context) ? '' : ' ' . json_encode($context);
         echo "[$level] $message$ctx\n";
     }
-
-    public function __toString(): string
-    {
-        return self::class;
-    }
 }

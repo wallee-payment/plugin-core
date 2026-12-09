@@ -58,16 +58,34 @@ $webhookService = new WebhookService(
 
 echo "Synchronizing webhooks in space $spaceId" . ($force ? ' (recreating existing listeners)' : '') . "...\n";
 
+$callbackUrl = 'https://example.com/webhook/callback';
+
+// A name unique to this shop installation (here: plugin name plus store ID). It lets
+// matchUrlByName move this installation's URL when the callback address changes,
+// instead of leaving the old URL behind and creating a second one.
+$urlName = 'My Plugin store-1';
+
 try {
     $webhookService->synchronizeWebhooks(
         $spaceId,
-        'https://example.com/webhook/callback',
-        'My Plugin',
+        $callbackUrl,
+        $urlName,
         $registry,
-        $force,
+        force: $force,
+        matchUrlByName: true,
     );
 } catch (WebhookManagementException $e) {
     exit("FAILED: " . $e->getMessage() . "\n");
 }
 
 echo "SUCCESS: the space has one listener per registered entity, pointing at the callback URL.\n";
+
+// Whether each listener sends signed payloads is set in the Wallee Portal.
+foreach ($webhookService->getWebhookUrls($spaceId) as $webhookUrl) {
+    if ($webhookUrl->url !== $callbackUrl) {
+        continue;
+    }
+    foreach ($webhookService->getWebhookListeners($spaceId, $webhookUrl->id) as $listener) {
+        echo " - {$listener->name}: " . ($listener->payloadSignatureEnabled ? 'signed' : 'unsigned') . "\n";
+    }
+}

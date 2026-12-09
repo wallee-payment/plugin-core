@@ -67,12 +67,15 @@ class PaymentMethodService
      * @param int $spaceId The ID of the space.
      * @param string|null $state The optional state to filter by.
      * @param list<string> $locales Locales to fetch titles and descriptions for, as `de-DE` or `de_DE`.
+     * @param int|null $paymentMethodId When given, only the configurations of this payment
+     *        method (credit card, invoice, ...) are returned.
      * @return PaymentMethodCollection The list of available payment methods.
      */
     public function getPaymentMethods(
         int $spaceId,
         ?string $state = null,
         array $locales = [],
+        ?int $paymentMethodId = null,
     ): PaymentMethodCollection {
         try {
             $methods = $this->gateway->fetchBySpaceId(
@@ -80,11 +83,18 @@ class PaymentMethodService
                 $state,
                 $locales,
             );
+            if ($paymentMethodId !== null) {
+                $methods = new PaymentMethodCollection(...array_values(array_filter(
+                    $methods->all(),
+                    static fn (PaymentMethod $method): bool => $method->paymentMethodId === $paymentMethodId,
+                )));
+            }
             $this->logger->info(
                 'Fetched payment methods.',
                 [
                     'count' => count($methods),
                     'spaceId' => $spaceId,
+                    'paymentMethodId' => $paymentMethodId,
                 ],
             );
 

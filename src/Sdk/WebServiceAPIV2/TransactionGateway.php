@@ -134,7 +134,10 @@ class TransactionGateway implements TransactionGatewayInterface
         if ($context->billingPersonalDetails?->emailAddress !== null) {
             $sdkTransactionCreate->setCustomerEmailAddress($context->billingPersonalDetails->emailAddress);
         }
-        $sdkTransactionCreate->setCustomerId($context->customerId);
+        $customerId = $this->customerIdToSend($context);
+        if ($customerId !== null) {
+            $sdkTransactionCreate->setCustomerId($customerId);
+        }
         $sdkTransactionCreate->setMerchantReference($context->merchantReference);
         if ($context->invoiceMerchantReference !== null) {
             $sdkTransactionCreate->setInvoiceMerchantReference($context->invoiceMerchantReference);
@@ -445,6 +448,17 @@ class TransactionGateway implements TransactionGatewayInterface
         return $sdkAddressCreate;
     }
 
+    /**
+     * The customer ID to send, or null when there is none: an empty or
+     * whitespace-only value must never become a customer shared by guests.
+     */
+    private function customerIdToSend(TransactionContext $context): ?string
+    {
+        $customerId = trim($context->customerId ?? '');
+
+        return $customerId === '' ? null : $customerId;
+    }
+
     private function mapLineItem(LineItem $source): SdkLineItemCreate
     {
         $source->sanitize();
@@ -515,26 +529,8 @@ class TransactionGateway implements TransactionGatewayInterface
     {
         $this->logger->debug("Gateway: Searching transactions.", ['spaceId' => $spaceId]);
 
-        // V2 Search: Build query string
-        $queryParts = [];
-        if (!empty($criteria->filters)) {
-            foreach ($criteria->filters as $field => $value) {
-                // Simple equality
-                $queryParts[] = "$field:$value";
-            }
-        }
-        $queryString = implode(" ", $queryParts);
-
-        // Order
-        // V2 expects 'order'? format is unclear.
-        // Ignoring sort order for now or using null.
-        // Criteria has sortField and sortOrder.
-        // The V2 'order' parameter is expected to follow the 'field:DIRECTION' format.
-        $order = null;
-        if ($criteria->sortField !== null) {
-            // V2 expects a colon (':') as the separator for sorting fields and their order.
-            $order = $criteria->sortField . ":" . ($criteria->sortOrder ?? 'ASC');
-        }
+        $queryString = SearchQueryBuilder::query($criteria->filters);
+        $order = SearchQueryBuilder::order($criteria->sortField, $criteria->sortOrder);
 
         try {
             $results = $this->transactionsService->getPaymentTransactionsSearch($spaceId, null, $criteria->limit, null, $order, $queryString);
@@ -575,7 +571,10 @@ class TransactionGateway implements TransactionGatewayInterface
         if ($context->billingPersonalDetails?->emailAddress !== null) {
             $sdkTransactionPending->setCustomerEmailAddress($context->billingPersonalDetails->emailAddress);
         }
-        $sdkTransactionPending->setCustomerId($context->customerId);
+        $customerId = $this->customerIdToSend($context);
+        if ($customerId !== null) {
+            $sdkTransactionPending->setCustomerId($customerId);
+        }
         $sdkTransactionPending->setMerchantReference($context->merchantReference);
         if ($context->invoiceMerchantReference !== null) {
             $sdkTransactionPending->setInvoiceMerchantReference($context->invoiceMerchantReference);

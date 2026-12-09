@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Tests\LineItem;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\LineItem\Exception\LineItemConsistencyException;
 use Wallee\PluginCore\LineItem\LineItem;
@@ -19,10 +20,12 @@ class LineItemConsistencyServiceTest extends TestCase
         bool $enabled = true,
         RoundingStrategy $strategy = RoundingStrategy::BY_LINE_ITEM,
         ?LoggerInterface $logger = null,
+        ?int $maxMinorUnits = null,
     ): LineItemConsistencyService {
         $provider = $this->createMock(SettingsProviderInterface::class);
         $provider->method('getLineItemConsistencyEnabled')->willReturn($enabled);
         $provider->method('getLineItemRoundingStrategy')->willReturn($strategy);
+        $provider->method('getLineItemConsistencyMaxMinorUnits')->willReturn($maxMinorUnits);
 
         $settings = new Settings($provider);
 
@@ -239,5 +242,100 @@ class LineItemConsistencyServiceTest extends TestCase
         $result = $service->sanitizeNegativeLineItems([$item1]);
 
         $this->assertEquals(0.00, $result->all()[0]->amountIncludingTax, );
+    }
+
+    /**
+     * @return array<string, array{string, float, float}>
+     */
+    public static function gapWithinTheDefaultCapProvider(): array
+    {
+        return [
+            'EUR 0.10' => ['EUR', 10.00, 10.10],
+            'EUR -0.10' => ['EUR', 10.10, 10.00],
+            'JPY 1' => ['JPY', 1000.0, 1001.0],
+            'JPY 10' => ['JPY', 1000.0, 1010.0],
+            'BHD 0.010' => ['BHD', 10.000, 10.010],
+        ];
+    }
+
+    #[DataProvider('gapWithinTheDefaultCapProvider')]
+    public function testAGapUpToTenMinorUnitsIsBalanced(string $currency, float $itemAmount, float $expectedTotal): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = $itemAmount;
+
+        $items = $this->createService()->ensureConsistency([$item], $expectedTotal, $currency)->all();
+
+        $this->assertCount(2, $items);
+        $this->assertSame('rounding-adjustment', $items[1]->uniqueId);
+        $this->assertEqualsWithDelta($expectedTotal - $itemAmount, $items[1]->amountIncludingTax, 0.0000001);
+    }
+
+    /**
+     * @return array<string, array{string, float, float, string}>
+     */
+    public static function gapAboveTheDefaultCapProvider(): array
+    {
+        return [
+            'EUR 0.11' => ['EUR', 10.00, 10.11, 'Rounding difference (0.11 EUR) exceeds safety threshold (0.10 EUR).'],
+            'JPY 11' => ['JPY', 1000.0, 1011.0, 'Rounding difference (11 JPY) exceeds safety threshold (10 JPY).'],
+            'BHD 0.011' => ['BHD', 10.000, 10.011, 'Rounding difference (0.011 BHD) exceeds safety threshold (0.010 BHD).'],
+        ];
+    }
+
+    #[DataProvider('gapAboveTheDefaultCapProvider')]
+    public function testAGapAboveTenMinorUnitsIsRejected(string $currency, float $itemAmount, float $expectedTotal, string $message): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = $itemAmount;
+
+        $this->expectException(LineItemConsistencyException::class);
+        $this->expectExceptionMessage($message);
+
+        $this->createService()->ensureConsistency([$item], $expectedTotal, $currency);
+    }
+
+    public function testAConfiguredHigherCapAllowsALargerGap(): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = 10.00;
+
+        $items = $this->createService(maxMinorUnits: 50)->ensureConsistency([$item], 10.50, 'EUR')->all();
+
+        $this->assertCount(2, $items);
+        $this->assertEqualsWithDelta(0.50, $items[1]->amountIncludingTax, 0.0000001);
+    }
+
+    public function testAConfiguredCapAlsoRejectsAboveIt(): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = 10.00;
+
+        $this->expectException(LineItemConsistencyException::class);
+        $this->expectExceptionMessage('Rounding difference (0.51 EUR) exceeds safety threshold (0.50 EUR).');
+
+        $this->createService(maxMinorUnits: 50)->ensureConsistency([$item], 10.51, 'EUR');
+    }
+
+    public function testANegativeCapIsRejected(): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = 10.00;
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('The line item consistency cap must not be negative, -1 given.');
+
+        $this->createService(maxMinorUnits: -1)->ensureConsistency([$item], 10.01, 'EUR');
+    }
+
+    public function testDisabledConsistencyRejectsEvenAOneMinorUnitGapInAZeroDecimalCurrency(): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = 1000.0;
+
+        $this->expectException(LineItemConsistencyException::class);
+        $this->expectExceptionMessage('auto-correction is DISABLED');
+
+        $this->createService(enabled: false)->ensureConsistency([$item], 1001.0, 'JPY');
     }
 }

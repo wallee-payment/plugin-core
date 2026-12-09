@@ -44,7 +44,14 @@ class TransactionContext
     public int $spaceId;
     public ?int $transactionId = null; // If updating an existing transaction
     public string $merchantReference; // The Order Number (e.g., "10000001")
-    public string $customerId;
+
+    /**
+     * Your shop's own ID for a customer with an account. Saved payment methods
+     * are linked to this customer, so leave it null for guest checkouts:
+     * never use a shared placeholder such as "guest" or "0". Null, an empty
+     * string or whitespace is not sent.
+     */
+    public ?string $customerId = null;
 
     /*
      * The token used to create the transaction.
@@ -123,8 +130,9 @@ class TransactionContext
         // Append suffix to merchant reference
         $context->merchantReference = ($transaction->merchantReference ?? uniqid('rec_')) . '_R';
 
-        // Fallback for customer ID and currency if missing (though they should be present now)
-        $context->customerId = $transaction->customerId ?? $transaction->billingPersonalDetails->emailAddress ?? 'guest';
+        // Carried over as is: null when the original transaction had no customer.
+        $context->customerId = $transaction->customerId;
+        // Fallback for currency if missing (though it should be present now)
         $context->currencyCode = $transaction->currency ?? 'EUR';
 
         $context->token = $transaction->token;
@@ -135,6 +143,7 @@ class TransactionContext
         $context->shippingPersonalDetails = $transaction->shippingPersonalDetails;
         $context->shippingCompanyDetails = $transaction->shippingCompanyDetails;
         $context->lineItems = new LineItemCollection(...$transaction->lineItems);
+        $context->metaData = $transaction->metaData;
 
         // Default language if not present in Transaction (Transaction domain doesn't have language property? Add if needed or default)
         $context->language = 'en-US';

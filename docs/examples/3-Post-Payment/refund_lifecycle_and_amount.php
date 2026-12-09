@@ -31,8 +31,12 @@ use Wallee\PluginCore\Sdk\WebServiceAPIV2\RefundGateway;
 use Wallee\PluginCore\Settings\Settings;
 use Wallee\PluginCore\Transaction\TransactionService;
 use Wallee\PluginCore\Refund\RefundService;
+use Wallee\PluginCore\LineItem\LineItem;
+use Wallee\PluginCore\Refund\RefundCalculator;
 use Wallee\PluginCore\Refund\RefundContext;
 use Wallee\PluginCore\Refund\Type as TypeEnum;
+use Wallee\PluginCore\Sdk\WebServiceAPIV2\InvoiceGateway;
+use Wallee\PluginCore\Transaction\Invoice\InvoiceService;
 use Wallee\PluginCore\Refund\Exception\InvalidRefundException;
 use Wallee\PluginCore\Examples\Common\TransactionIdLoader;
 
@@ -88,9 +92,13 @@ $transactionService = new TransactionService(
     $logger
 );
 
+// Refunds are checked against what is left on the transaction, which the invoice describes.
+$invoiceService = new InvoiceService(new InvoiceGateway($sdkProvider, $logger), $logger);
+
 $refundService = new RefundService(
     $refundGateway,
     $transactionService,
+    $invoiceService,
     $logger
 );
 
@@ -121,7 +129,7 @@ function list_refunds($service, $spaceId, $transactionId)
             return;
         }
         foreach ($refunds as $refund) {
-            echo " > Refund ID: {$refund->id}, Amount: {$refund->amount}, State: {$refund->state->value}\n";
+            echo " > Refund ID: {$refund->id}, Amount: {$refund->amount} {$refund->currency}, State: {$refund->state->value}\n";
             // Failed refunds carry the localized failure reason reported by the Wallee Portal.
             if ($refund->failureReason !== null) {
                 echo "   Failure Reason: " . $refund->failureReason->localize('en-US') . "\n";
@@ -173,27 +181,32 @@ try {
 // TEST: Partial Refund as a price-reduction adjustment (no stock returned)
 echo "\n--- TEST 2: Partial Refund (Price Reduction on Swiss Watch) ---\n";
 
-// Find the Swiss Watch line item to determine valid refund amount
+// Find 'sku-123' among what is left to refund, not in the original cart:
+// after a partial capture or an earlier refund, the original line no longer applies.
 $targetSku = 'sku-123';
 $targetItem = null;
-foreach ($transaction->lineItems as $lineItem) {
-    if ($lineItem->sku === $targetSku) {
-        $targetItem = $lineItem;
+foreach ($refundService->getRefundableLineItems((int)$spaceId, $transactionId) as $item) {
+    if ($item->sku === $targetSku) {
+        $targetItem = $item;
         break;
     }
 }
 
 if (!$targetItem) {
-    echo "SKIPPED: Could not find line item with SKU '$targetSku' to test partial refund.\n";
+    echo "SKIPPED: Line item with SKU '$targetSku' is not left to refund on the transaction.\n";
 } else {
     // Determine how many we can refund/reduce
     $qty = $targetItem->quantity;
     echo "Found Swiss Watch with Quantity: $qty\n";
 
-    // We want to reduce the unit price by 10.00.
-    // Total Refund Amount = Quantity * UnitReduction
+    // Reduce the unit price by 10.00 without returning the item.
     $unitReduction = 10.00;
-    $totalRefundAmount = $qty * $unitReduction;
+    $refundLineItem = new RefundLineItem(
+        uniqueId: $targetItem->uniqueId,
+        returnedQuantity: 0, // We are not returning the item, just reducing price
+        unitPriceReduction: $unitReduction, // Reduction PER UNIT
+    );
+    $totalRefundAmount = RefundCalculator::calculateReduction($targetItem, $refundLineItem, $transaction->currency ?? 'EUR');
 
     echo "Refunding total of $totalRefundAmount ($unitReduction per item * $qty items)...\n";
 
@@ -202,13 +215,7 @@ if (!$targetItem) {
         amount: $totalRefundAmount,
         merchantReference: 'partial-refund-test',
         type: TypeEnum::MERCHANT_INITIATED_ONLINE,
-        lineItems: new RefundLineItemCollection(
-            new RefundLineItem(
-                uniqueId: $targetItem->uniqueId,
-                returnedQuantity: 0, // We are not returning the item, just reducing price
-                unitPriceReduction: $unitReduction, // Reduction PER UNIT
-            ),
-        ),
+        lineItems: new RefundLineItemCollection($refundLineItem),
     );
 
     try {
@@ -269,7 +276,7 @@ if (isset($lastRefundId)) {
         $refund = $refundService->findById((int)$spaceId, $lastRefundId);
         echo "SUCCESS: Fetched Refund $lastRefundId directly.\n";
         echo " > Transaction ID: {$refund->transactionId} (resolved from the API payload)\n";
-        echo " > Amount: {$refund->amount}, State: {$refund->state->value}\n";
+        echo " > Amount: {$refund->amount} {$refund->currency}, State: {$refund->state->value}\n";
         // null means the API did not report it; an empty list means it reported none.
         echo " > Line items:         " . ($refund->lineItems === null ? 'not reported' : count($refund->lineItems)) . "\n";
         echo " > Reduced line items: " . ($refund->reducedLineItems === null ? 'not reported' : count($refund->reducedLineItems)) . "\n";
@@ -284,8 +291,8 @@ if (isset($lastRefundId)) {
     echo "SKIPPED: No refund was created in the previous steps.\n";
 }
 
-// Show what is still refundable: the service resolves this from the latest
-// successful refund's post-refund cart state (or the original cart if none).
+// Show what is still refundable: what is left after the latest refund that has
+// not failed, otherwise the invoice, otherwise the original cart.
 echo "\n--- TEST 5: Remaining Refundable Line Items ---\n";
 try {
     $refundable = $refundService->getRefundableLineItems((int)$spaceId, $transactionId);
@@ -295,7 +302,9 @@ try {
         echo " > Nothing left to refund.\n";
     }
     foreach ($refundable as $item) {
-        echo " > Refundable: {$item->name} ({$item->amountIncludingTax}, qty {$item->quantity})\n";
+        // Discount lines are listed too: refund them together with the products.
+        $label = $item->type === LineItem::TYPE_DISCOUNT ? ' [discount]' : '';
+        echo " > Refundable: {$item->name}{$label} ({$item->amountIncludingTax}, qty {$item->quantity})\n";
     }
     expect(
         $problems,

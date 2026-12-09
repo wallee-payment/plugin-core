@@ -12,6 +12,7 @@ use Wallee\PluginCore\PaymentMethod\PaymentMethod;
 use Wallee\PluginCore\PaymentMethod\State;
 use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\PaymentMethodGateway;
+use Wallee\Sdk\Model\PaymentMethod as SdkPaymentMethod;
 use Wallee\Sdk\Model\PaymentMethodConfiguration as SdkPaymentMethodConfiguration;
 use Wallee\Sdk\Model\CreationEntityState as SdkCreationEntityState;
 use Wallee\Sdk\Model\PaymentMethodConfigurationSearchResponse as SdkPaymentMethodConfigurationSearchResponse;
@@ -50,6 +51,7 @@ class PaymentMethodGatewayTest extends TestCase
         $sdkConfig->setResolvedDescription(['en-US' => 'Pay significantly later']);
         $sdkConfig->setSortOrder(5);
         $sdkConfig->setResolvedImageUrl('http://image.url');
+        $sdkConfig->setPaymentMethod(new SdkPaymentMethod(['id' => 1457546097597]));
 
         // V2: getPaymentMethodConfigurationsId($id, $space)
         $this->service->expects($this->once())
@@ -68,6 +70,7 @@ class PaymentMethodGatewayTest extends TestCase
         $this->assertEquals('Pay significantly later', $result->description->localize('en-US'));
         $this->assertEquals(5, $result->sortOrder);
         $this->assertEquals('http://image.url', $result->imageUrl);
+        $this->assertSame(1457546097597, $result->paymentMethodId);
     }
 
     public function testFetchByIdThrowsExceptionIfNotFound(): void

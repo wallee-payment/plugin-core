@@ -21,6 +21,12 @@ use Wallee\PluginCore\Webhook\Listener\WebhookListenerRegistry;
 class WebhookService
 {
     use DomainLoggerTrait;
+
+    /**
+     * States the Wallee Portal does not notify listeners about. A registry may still
+     * hold them, so the webhook processor can record them during catch-up.
+     */
+    private const UNSUBSCRIBABLE_STATES = ['CREATE'];
     /**
      * WebhookService constructor.
      *
@@ -173,29 +179,62 @@ class WebhookService
     }
 
     /**
-     * Returns the ID of an existing webhook URL matching the given URL, or creates a new one.
+     * Returns the ID of the active webhook URL to synchronize, creating one if needed.
+     *
+     * An active URL with the same address always wins. With $matchByName, an address that
+     * changed is followed: the single active URL named $name gets the new address, keeping
+     * its listeners. Several active URLs with that name are ambiguous, so none is changed.
      *
      * @param int $spaceId
      * @param string $url
      * @param string $name
+     * @param bool $matchByName
      * @return int
      */
     private function getOrCreateWebhookUrl(
         int $spaceId,
         string $url,
         string $name,
+        bool $matchByName,
     ): int {
-        foreach ($this->getWebhookUrls($spaceId) as $existingUrl) {
+        $sameName = [];
+        foreach ($this->getWebhookUrls($spaceId, 'ACTIVE') as $existingUrl) {
             if ($existingUrl->url === $url) {
                 return $existingUrl->id;
             }
+            if ($existingUrl->name === $name) {
+                $sameName[] = $existingUrl;
+            }
+        }
+
+        if ($matchByName && count($sameName) === 1) {
+            $moved = $sameName[0];
+            $this->updateWebhookUrl($spaceId, $moved->id, $url);
+            $this->logger->info("Webhook URL address changed: updated in place, keeping its listeners.", [
+                'spaceId' => $spaceId,
+                'webhookUrlId' => $moved->id,
+                'name' => $name,
+                'oldUrl' => $moved->url,
+                'newUrl' => $url,
+            ]);
+
+            return $moved->id;
+        }
+
+        if ($matchByName && count($sameName) > 1) {
+            $this->logger->warning("Several active webhook URLs share this name: none updated, creating a new one.", [
+                'spaceId' => $spaceId,
+                'name' => $name,
+                'webhookUrlIds' => array_map(static fn (WebhookUrl $existing): int => $existing->id, $sameName),
+                'newUrl' => $url,
+            ]);
         }
 
         return $this->createWebhookUrl($spaceId, $url, $name)->id;
     }
 
     /**
-     * Gets all webhook listeners for a specific URL.
+     * Gets all webhook listeners for a specific URL, leaving out deleted ones.
      *
      * @param int $spaceId
      * @param int $urlId
@@ -209,10 +248,11 @@ class WebhookService
     }
 
     /**
-     * Gets all webhook URL definitions in the space.
+     * Gets the webhook URL definitions of the space in the given state.
      *
      * @param int $spaceId
-     * @param string|null $state
+     * @param string|null $state One of the State values; null for every URL that is not deleted or
+     *        being deleted. Pass 'DELETED' to read deleted URLs.
      * @return WebhookUrlCollection
      */
     public function getWebhookUrls(
@@ -246,7 +286,7 @@ class WebhookService
     }
 
     /**
-     * Lists all webhook listeners in the space.
+     * Lists all webhook listeners in the space, leaving out deleted ones.
      *
      * @param int $spaceId
      * @return WebhookListenerCollection
@@ -261,14 +301,22 @@ class WebhookService
      * Synchronizes webhook listeners in the given space against the entities configured in the registry.
      *
      * Resolves (or creates) the webhook URL, then iterates over the registry to ensure that a listener
-     * exists for every configured entity. When $force is true, any pre-existing listener for an entity
-     * is deleted and recreated to pick up state list changes.
+     * exists for every configured entity, listening to its registered states. CREATE is left out, since
+     * listeners cannot subscribe to it, and an entity registered only for CREATE gets no listener.
+     * When $force is true, any pre-existing listener for an entity is deleted and recreated to pick up
+     * state list changes.
      *
      * @param int $spaceId
      * @param string $url The endpoint URL the Wallee Portal should call.
      * @param string $namePrefix Prefix used for both the URL name and listener names (e.g. 'Magento 2').
      * @param WebhookListenerRegistry $registry The registry holding configured entities and states.
      * @param bool $force When true, recreates listeners that already exist.
+     * @param bool $payloadSignatureEnabled Not applied: listeners keep the setting made in the Wallee
+     *        Portal.
+     * @param bool $matchUrlByName When no active URL has the given address, reuse the single active URL named
+     *        $namePrefix and move it to the new address, keeping its listeners. Turn it on only when $namePrefix
+     *        is unique to this installation (e.g. it includes the store ID): installations sharing a name in one
+     *        space would otherwise move each other's URL. Off by default: a changed address gets a new URL.
      * @return void
      */
     public function synchronizeWebhooks(
@@ -277,13 +325,17 @@ class WebhookService
         string $namePrefix,
         WebhookListenerRegistry $registry,
         bool $force = false,
+        bool $payloadSignatureEnabled = true,
+        bool $matchUrlByName = false,
     ): void {
         $this->logger->debug("Synchronizing webhooks.", [
             'spaceId' => $spaceId,
             'url' => $url,
+            'payloadSignatureEnabled' => $payloadSignatureEnabled,
+            'matchUrlByName' => $matchUrlByName,
         ]);
 
-        $urlId = $this->getOrCreateWebhookUrl($spaceId, $url, $namePrefix);
+        $urlId = $this->getOrCreateWebhookUrl($spaceId, $url, $namePrefix, $matchUrlByName);
         $existingListeners = $this->getWebhookListeners($spaceId, $urlId);
 
         $created = 0;
@@ -292,7 +344,10 @@ class WebhookService
 
         foreach ($registry->getAllListeners() as $entityValue => $stateMap) {
             $entity = WebhookListenerEnum::from((int) $entityValue);
-            $states = array_keys($stateMap);
+            $states = array_values(array_diff(array_map('strval', array_keys($stateMap)), self::UNSUBSCRIBABLE_STATES));
+            if ($states === []) {
+                continue;
+            }
 
             $existing = $this->findListenerForEntity($entity, $existingListeners);
             if ($existing !== null) {

@@ -28,6 +28,8 @@ Resolving that state is the job of `StateFetcherInterface`. The bundled `Default
 
 Either way the processor ends up with a state it can rely on. It then compares that against the last state your shop recorded for that entity and works out which steps are missing — which is what makes the delivery problems above disappear: an out-of-order or duplicated notification is just another prompt to re-check the truth, and a forged payload cannot get past either route.
 
+Whether a listener sends signed payloads is set on the listener in the Wallee Portal — see [Signed Payloads](Webhook-Management.md#signed-payloads).
+
 `DefaultStateFetcher` checks signatures through the `WebhookSignatureGateway` you pass in when you create it:
 
 ```php

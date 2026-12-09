@@ -26,7 +26,6 @@ class LineItemConsistencyService
     use DomainLoggerTrait;
     private const ADJUSTMENT_NAME = 'Rounding Adjustment';
     private const ADJUSTMENT_SKU = 'rounding-adjustment';
-    private const MAX_ALLOWED_DIFFERENCE = 0.10;
 
     /**
      * @param Settings $settings Configuration for rounding strategies and thresholds.
@@ -90,16 +89,23 @@ class LineItemConsistencyService
         }
 
         // Safety Threshold Validation
-        // We limit automatic adjustments to a small amount (e.g. 10 cents).
-        // A larger difference usually indicates a genuine calculated bug rather than a rounding issue.
-        if (abs($difference) > self::MAX_ALLOWED_DIFFERENCE) {
-            $threshold = self::MAX_ALLOWED_DIFFERENCE;
+        // We limit automatic adjustments to a few minor units of the currency (10 by
+        // default: 0.10 EUR, 10 JPY, 0.010 BHD). A larger difference usually indicates a
+        // genuine calculation bug rather than a rounding issue. Both sides are compared as
+        // whole minor units, so a gap exactly at the cap is allowed.
+        $decimals = CurrencyRoundingService::decimalsFor($currencyCode);
+        $maxMinorUnits = $this->settings->getLineItemConsistencyMaxMinorUnits();
+        $differenceMinorUnits = (int) round(abs($difference) * (10 ** $decimals));
+        if ($differenceMinorUnits > $maxMinorUnits) {
+            $threshold = number_format($maxMinorUnits / (10 ** $decimals), $decimals, '.', '');
+            $roundedDifference = number_format(CurrencyRoundingService::round($difference, $currencyCode), $decimals, '.', '');
             $this->logger->error("Rounding difference exceeds safety threshold; aborting.", [
                 'difference' => CurrencyRoundingService::round($difference, $currencyCode),
-                'threshold' => $threshold,
+                'threshold' => (float) $threshold,
+                'currency' => $currencyCode,
             ]);
             throw new LineItemConsistencyException(
-                "Rounding difference ($difference) exceeds safety threshold ($threshold). Aborting.",
+                "Rounding difference ({$roundedDifference} {$currencyCode}) exceeds safety threshold ({$threshold} {$currencyCode}). Aborting.",
                 new LocalizedString('Rounding difference exceeds safety threshold.'),
             );
         }

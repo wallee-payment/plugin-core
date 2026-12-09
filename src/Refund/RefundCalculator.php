@@ -4,42 +4,52 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Refund;
 
+use Wallee\PluginCore\GlobalData\Currency\CurrencyRoundingService;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItem;
 
 /**
- * Calculates the expected refund amount implied by a line item reduction.
+ * Calculates the refund amount implied by a line item reduction.
  *
- * Platforms should use {@see calculateReduction()} to compute the expected
- * total for each line item reduction *before* submitting a `RefundContext`,
- * so the amount they send as `RefundContext::$amount` (or its sum across
- * multiple reductions) matches exactly what {@see RefundService} will
- * calculate itself during validation — avoiding a rejected "Consistency
- * Error" refund request.
+ * Platforms should use {@see calculateReduction()} to compute the amount for
+ * each line item reduction *before* submitting a `RefundContext`, so the amount
+ * they send as `RefundContext::$amount` (or its sum across several reductions)
+ * matches exactly what the API expects for those reductions.
  */
 final class RefundCalculator
 {
     /**
      * Calculates the total reduction amount for a single line item.
      *
-     * Formula: Total Reduction = (Quantity Returned * Unit Price) +
-     * (Remaining Quantity * Unit Price Reduction).
+     * A returned unit is worth its share of the line's current total, rounded once
+     * to the currency; a unit price reduction is applied to each unit kept:
      *
-     * Always read the per-unit price from {@see LineItem::$unitPriceIncludingTax}
-     * — never derive it by dividing `amountIncludingTax` by `quantity`,
-     * which introduces floating-point rounding errors that cause the
-     * gateway API to reject the refund. See docs/3-Post-Payment/Refund.md for the
-     * full explanation.
+     *     round(amountIncludingTax × returnedQuantity ÷ quantity)
+     *         + round(unitPriceReduction × (quantity − returnedQuantity))
      *
-     * @param LineItem $originalItem The original (pre-refund) line item being reduced.
+     * Both terms are rounded half up to the currency's decimals. Returning 2 of 3
+     * units of a 10.00 line is worth 6.67; returning them one at a time gives 3.33,
+     * 3.34 and 3.33, because the line is re-priced after each refund.
+     *
+     * @param LineItem $item The line as it stands now, as returned by
+     *        {@see RefundService::getRefundableLineItems()} — not the original cart line.
      * @param RefundLineItem $reduction The requested reduction for this line item.
+     * @param string $currencyCode The ISO 4217 code of the transaction's currency.
      * @return float The total reduction amount for this line item.
      */
-    public static function calculateReduction(LineItem $originalItem, RefundLineItem $reduction): float
+    public static function calculateReduction(LineItem $item, RefundLineItem $reduction, string $currencyCode): float
     {
-        $remainingQuantity = $originalItem->quantity - $reduction->returnedQuantity;
+        $returnedShare = $item->quantity != 0.0
+            ? CurrencyRoundingService::round(
+                round($item->amountIncludingTax * $reduction->returnedQuantity / $item->quantity, 8),
+                $currencyCode,
+            )
+            : 0.0;
+        $keptReduction = CurrencyRoundingService::round(
+            $reduction->unitPriceReduction * ($item->quantity - $reduction->returnedQuantity),
+            $currencyCode,
+        );
 
-        return ($reduction->returnedQuantity * $originalItem->unitPriceIncludingTax)
-            + ($remainingQuantity * $reduction->unitPriceReduction);
+        return CurrencyRoundingService::round($returnedShare + $keptReduction, $currencyCode);
     }
 }

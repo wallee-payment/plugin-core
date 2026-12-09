@@ -238,10 +238,11 @@ class SdkProvider
         string $clientMessage,
     ): AbstractDomainException {
         $contextString = self::describeContext($context);
+        $failure = self::describeFailure($exception);
 
         $message = $contextString === ''
-            ? sprintf('Operation %s failed: %s', $operation, $exception->getMessage())
-            : sprintf('Operation %s failed for [%s]: %s', $operation, $contextString, $exception->getMessage());
+            ? sprintf('Operation %s failed: %s', $operation, $failure)
+            : sprintf('Operation %s failed for [%s]: %s', $operation, $contextString, $failure);
 
         $domainException = new $exceptionClass(
             $message,
@@ -311,6 +312,49 @@ class SdkProvider
             : sprintf('Unexpected response for operation %s [%s]', $operation, $contextString);
 
         return new $exceptionClass($message, new LocalizedString($clientMessage));
+    }
+
+    /**
+     * Extracts the API's own explanation from a response body.
+     *
+     * The body is the raw JSON text or an already decoded object or array; the
+     * explanation is its `message` field.
+     *
+     * @return string|null The message, or null when the body carries none.
+     */
+    private static function apiMessage(mixed $body): ?string
+    {
+        if (is_string($body)) {
+            $body = json_decode($body, true);
+        }
+
+        if (is_object($body)) {
+            $message = method_exists($body, 'getMessage') ? $body->getMessage() : ($body->message ?? null);
+        } else {
+            $message = is_array($body) ? ($body['message'] ?? null) : null;
+        }
+
+        return is_string($message) && trim($message) !== '' ? trim($message) : null;
+    }
+
+    /**
+     * Describes a failure for an exception message.
+     *
+     * For an API rejection, the API's own message with the HTTP status, e.g.
+     * `[422] Only transactions in states ... are allowed to be refunded.`: the HTTP
+     * client's message cuts the response body short, often before that explanation.
+     * Any other failure keeps its own message.
+     */
+    private static function describeFailure(\Throwable $exception): string
+    {
+        if ($exception instanceof ApiException) {
+            $apiMessage = self::apiMessage($exception->getResponseBody());
+            if ($apiMessage !== null) {
+                return sprintf('[%d] %s', $exception->getCode(), $apiMessage);
+            }
+        }
+
+        return $exception->getMessage();
     }
 
     /**

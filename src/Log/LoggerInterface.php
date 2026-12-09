@@ -8,8 +8,9 @@ if (interface_exists(\Psr\Log\LoggerInterface::class)) {
     {
     }
 } else {
-    // If it DOES NOT exist, we define our own fallback interface with the same methods.
-    interface LoggerInterface extends \Stringable
+    // If it DOES NOT exist, we define our own fallback interface with the same methods as PSR-3 v3,
+    // so one logger class works whether or not psr/log is installed.
+    interface LoggerInterface
     {
         /** @param array<string, mixed> $context */
         public function emergency(string|\Stringable $message, array $context = []): void;

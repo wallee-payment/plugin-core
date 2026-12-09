@@ -58,7 +58,9 @@ $context->spaceId = (int)$spaceId;
 $context->merchantReference = 'DEMO-' . uniqid();
 $context->currencyCode = 'CHF';
 $context->language = 'en-US';
-$context->customerId = 'guest-123';
+// Your shop's ID for a customer with an account: the token created below is
+// linked to this customer. Leave customerId null for a guest checkout.
+$context->customerId = 'shop-customer-4711';
 $context->transactionId = $persistence->getTransactionId();
 $context->successUrl = new Url('https://example.com/success');
 $context->failedUrl = new Url('https://example.com/fail');
@@ -108,6 +110,10 @@ $item->addTax(new Tax('VAT', 7.7));
 $context->lineItems = new LineItemCollection($item);
 $context->expectedGrandTotal = 150.00;
 
+// Your own key/value data, stored on the transaction and returned with it — e.g. the
+// shop's payment method ID, needed later to book the payment against the order.
+$context->metaData = ['shopPaymentMethodId' => '6001'];
+
 // Execute Upsert
 echo "Sending to Wallee...\n";
 
@@ -116,6 +122,8 @@ try {
 
     echo "\n[SUCCESS] Transaction Created: " . $transaction->id . "\n";
     echo "State: " . $transaction->state->value . "\n";
+    // The transaction read back carries the meta data, with every value as a string.
+    echo "Shop payment method ID: " . ($transaction->metaData['shopPaymentMethodId'] ?? '(none)') . "\n";
     echo "NEXT: Run '4_modify_cart.php'\n";
 } catch (\Exception $e) {
     echo "\n[ERROR] Transaction Creation Failed.\n";

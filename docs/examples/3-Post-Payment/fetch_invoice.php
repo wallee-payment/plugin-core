@@ -16,6 +16,8 @@ namespace MyPlugin\ExampleInvoiceImplementation;
 
 use Wallee\PluginCore\Examples\Common\TransactionIdLoader;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\InvoiceGateway;
+use Wallee\PluginCore\SharedKernel\SearchFilter;
+use Wallee\PluginCore\SharedKernel\SearchOperator;
 use Wallee\PluginCore\Transaction\Invoice\InvoiceSearchCriteria;
 use Wallee\PluginCore\Transaction\Invoice\InvoiceService;
 
@@ -43,9 +45,14 @@ echo "Fetching invoice for Transaction ID: $transactionId\n";
 $invoiceService = new InvoiceService(new InvoiceGateway($sdkProvider, $logger), $logger);
 
 // SEARCH: the invoice is linked to its transaction through the completion.
+// A 'field' => value entry means equality; a SearchFilter uses its own operator.
+// Here a canceled invoice is left out.
 $criteria = new InvoiceSearchCriteria(
     limit: 1,
-    filters: ['completion.lineItemVersion.transaction.id' => $transactionId],
+    filters: [
+        'completion.lineItemVersion.transaction.id' => $transactionId,
+        new SearchFilter('state', SearchOperator::NOT_EQUALS, 'CANCELED'),
+    ],
 );
 
 try {

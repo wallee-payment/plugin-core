@@ -11,11 +11,15 @@ use Wallee\Sdk\Model\TransactionInvoice as SdkTransactionInvoice;
 
 /**
  * Shared SDK Invoice -> domain mapping.
+ *
+ * Consuming classes must also use {@see \Wallee\PluginCore\Log\DomainLoggerTrait}:
+ * an unknown state is reported through the logger.
  */
 trait InvoiceMapperTrait
 {
     use DateTimeMapperTrait;
     use LineItemMapperTrait;
+    use StateMapperTrait;
 
     /**
      * Maps an SDK Invoice to a domain Invoice.
@@ -32,16 +36,14 @@ trait InvoiceMapperTrait
             ? (int)$sdkInvoice->getLinkedTransaction()
             : null;
 
-        $invoice->state = match ((string)$sdkInvoice->getState()) {
-            'CREATE' => StateEnum::CREATE,
-            'OPEN' => StateEnum::OPEN,
-            'OVERDUE' => StateEnum::OVERDUE,
-            'CANCELED' => StateEnum::CANCELED,
-            'PAID' => StateEnum::PAID,
-            'DERECOGNIZED' => StateEnum::DERECOGNIZED,
-            'NOT_APPLICABLE' => StateEnum::NOT_APPLICABLE,
-            default => StateEnum::CREATE, // Safe fallback (initial state)
-        };
+        // Unknown: CREATE, the initial state, which reports nothing as paid.
+        $invoice->state = $this->mapApiState(
+            StateEnum::class,
+            $sdkInvoice->getState(),
+            StateEnum::CREATE,
+            'invoice',
+            ['invoiceId' => $sdkInvoice->getId(), 'spaceId' => $sdkInvoice->getLinkedSpaceId()],
+        );
 
         $invoice->amount = (float)$sdkInvoice->getAmount();
         $invoice->taxAmount = (float)$sdkInvoice->getTaxAmount();

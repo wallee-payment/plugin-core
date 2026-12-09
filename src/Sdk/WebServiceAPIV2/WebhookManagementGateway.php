@@ -8,17 +8,23 @@ use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Sdk\SdkProvider;
+use Wallee\PluginCore\Sdk\StateMapperTrait;
 use Wallee\PluginCore\Webhook\Enum\WebhookListener as WebhookListenerEnum;
+use Wallee\PluginCore\Localization\LocalizedString;
 use Wallee\PluginCore\Webhook\Exception\WebhookManagementException;
+use Wallee\PluginCore\Webhook\State;
 use Wallee\PluginCore\Webhook\WebhookListener;
 use Wallee\PluginCore\Webhook\WebhookListenerCollection;
 use Wallee\PluginCore\Webhook\WebhookManagementGatewayInterface;
 use Wallee\PluginCore\Webhook\WebhookUrl;
 use Wallee\PluginCore\Webhook\WebhookUrlCollection;
 use Wallee\Sdk\Model\CreationEntityState as SdkCreationEntityState;
+use Wallee\Sdk\Model\WebhookListener as SdkWebhookListener;
 use Wallee\Sdk\Model\WebhookListenerCreate as SdkWebhookListenerCreate;
+use Wallee\Sdk\Model\WebhookListenerSearchResponse as SdkWebhookListenerSearchResponse;
 use Wallee\Sdk\Model\WebhookListenerUpdate as SdkWebhookListenerUpdate;
 use Wallee\Sdk\Model\WebhookUrlCreate as SdkWebhookUrlCreate;
+use Wallee\Sdk\Model\WebhookURLSearchResponse as SdkWebhookUrlSearchResponse;
 use Wallee\Sdk\Model\WebhookUrlUpdate as SdkWebhookUrlUpdate;
 use Wallee\Sdk\Service\WebhookListenersService as SdkWebhookListenersService;
 use Wallee\Sdk\Service\WebhookURLsService as SdkWebhookURLsService;
@@ -32,6 +38,24 @@ use Wallee\Sdk\Service\WebhookURLsService as SdkWebhookURLsService;
 class WebhookManagementGateway implements WebhookManagementGatewayInterface
 {
     use DomainLoggerTrait;
+    use StateMapperTrait;
+
+    /**
+     * The most records the API returns per call.
+     */
+    private const PAGE_SIZE = 100;
+
+    /**
+     * The most pages read for one list: 100,000 records. A list that does not end by then is
+     * refused rather than returned incomplete.
+     */
+    private const MAX_PAGES = 1000;
+
+    /**
+     * Search query for the records that are not deleted or being deleted.
+     */
+    private const NOT_DELETED_QUERY = 'state:CREATE OR state:ACTIVE OR state:INACTIVE';
+
     private SdkWebhookURLsService $webhookUrlService;
     private SdkWebhookListenersService $webhookListenerService;
 
@@ -57,6 +81,7 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
             (string) $sdkListener->getName(),
             (int) $sdkListener->getEntity(),
             $sdkListener->getEntityStates() ?? [],
+            $sdkListener->getEnablePayloadSignatureAndState() === true,
         );
     }
 
@@ -72,7 +97,53 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
             (int) $sdkUrl->getId(),
             (string) $sdkUrl->getName(),
             (string) $sdkUrl->getUrl(),
-            (int) $sdkUrl->getState(),
+            // Unknown: INACTIVE, so the URL is neither reused nor taken for deleted.
+            $this->mapApiState(State::class, $sdkUrl->getState(), State::INACTIVE, 'webhook URL', ['webhookUrlId' => $sdkUrl->getId()]),
+        );
+    }
+
+    /**
+     * Reads every page of a search, in ID order, until the API reports there is nothing more.
+     *
+     * @param callable(int $offset, int $limit, string $order): (SdkWebhookUrlSearchResponse|SdkWebhookListenerSearchResponse) $fetchPage
+     *        Reads one page.
+     * @param string $operation The operation name, for the error.
+     * @param array<string, mixed> $context Identifies the list, for logs and the error.
+     * @return list<mixed> The records of all pages.
+     * @throws WebhookManagementException If the list does not end within the page cap.
+     */
+    private function fetchAllPages(callable $fetchPage, string $operation, array $context): array
+    {
+        $records = [];
+        $offset = 0;
+
+        for ($page = 1; $page <= self::MAX_PAGES; $page++) {
+            $response = $fetchPage($offset, self::PAGE_SIZE, 'id');
+            $data = $response->getData() ?? [];
+            array_push($records, ...$data);
+
+            if ($data === [] || $response->getHasMore() !== true) {
+                $this->logger->debug("Read every page of the list.", $context + [
+                    'operation' => $operation,
+                    'pages' => $page,
+                    'records' => count($records),
+                ]);
+
+                return $records;
+            }
+
+            $offset += count($data);
+        }
+
+        $this->logger->error("List still continues after the page cap: refused rather than returned incomplete.", $context + [
+            'operation' => $operation,
+            'maxPages' => self::MAX_PAGES,
+            'records' => count($records),
+        ]);
+
+        throw new WebhookManagementException(
+            sprintf('Operation %s stopped after %d pages of %d records: the list did not end.', $operation, self::MAX_PAGES, self::PAGE_SIZE),
+            new LocalizedString('The webhook configuration could not be read completely.'),
         );
     }
 
@@ -199,12 +270,27 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
         ]);
 
         try {
-            // V2 Search: query string
-            $query = "url.id:$urlId";
-            $results = $this->webhookListenerService->getWebhooksListenersSearch($spaceId, null, 100, null, null, $query);
-            $data = (is_object($results) && method_exists($results, 'getData')) ? $results->getData() : (array)$results;
+            $records = $this->fetchAllPages(
+                fn (int $offset, int $limit, string $order) => $this->webhookListenerService
+                    ->getWebhooksListenersSearch($spaceId, null, $limit, $offset, $order, "url.id:$urlId"),
+                'getWebhookListeners',
+                ['spaceId' => $spaceId, 'urlId' => $urlId],
+            );
 
-            return new WebhookListenerCollection(...array_map([$this, 'mapToWebhookListener'], $data));
+            // Deleted listeners are left out here rather than in the query, which only
+            // takes the URL condition as it is verified against the API.
+            $records = array_filter(
+                $records,
+                static fn (SdkWebhookListener $listener): bool => !in_array(
+                    (string) $listener->getState(),
+                    [State::DELETING->value, State::DELETED->value],
+                    true,
+                ),
+            );
+
+            return new WebhookListenerCollection(...array_map([$this, 'mapToWebhookListener'], array_values($records)));
+        } catch (WebhookManagementException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             $this->logger->error('Failed to fetch the webhook listeners.', ['spaceId' => $spaceId, 'urlId' => $urlId, 'exception' => $e]);
 
@@ -226,26 +312,17 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
         ]);
 
         try {
-            if ($state !== null) {
-                // Filter is applied server-side via API search query.
-                $results = $this->webhookUrlService->getWebhooksUrlsSearch(
-                    $spaceId,
-                    null,              // expand
-                    100,               // limit (API maximum)
-                    null,              // offset
-                    null,              // order
-                    "state:$state",    // server-side state filter
-                );
-            } else {
-                // No state filter — use the plain list endpoint.
-                $results = $this->webhookUrlService->getWebhooksUrls($spaceId, null, null, null, 100, null);
-            }
+            $query = $state !== null ? "state:$state" : self::NOT_DELETED_QUERY;
+            $records = $this->fetchAllPages(
+                fn (int $offset, int $limit, string $order) => $this->webhookUrlService
+                    ->getWebhooksUrlsSearch($spaceId, null, $limit, $offset, $order, $query),
+                'getWebhookUrls',
+                ['spaceId' => $spaceId, 'state' => $state],
+            );
 
-            $data = (is_object($results) && method_exists($results, 'getData'))
-                ? $results->getData()
-                : (array) $results;
-
-            return new WebhookUrlCollection(...array_map([$this, 'mapToWebhookUrl'], $data));
+            return new WebhookUrlCollection(...array_map([$this, 'mapToWebhookUrl'], $records));
+        } catch (WebhookManagementException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             $this->logger->error('Failed to fetch the webhook URLs.', ['spaceId' => $spaceId, 'exception' => $e]);
 
@@ -264,10 +341,16 @@ class WebhookManagementGateway implements WebhookManagementGatewayInterface
         $this->logger->debug("Listing Webhook Listeners.", ['spaceId' => $spaceId]);
 
         try {
-            $results = $this->webhookListenerService->getWebhooksListeners($spaceId, null, null, null, 100, null);
-            $data = (is_object($results) && method_exists($results, 'getData')) ? $results->getData() : (array)$results;
+            $records = $this->fetchAllPages(
+                fn (int $offset, int $limit, string $order) => $this->webhookListenerService
+                    ->getWebhooksListenersSearch($spaceId, null, $limit, $offset, $order, self::NOT_DELETED_QUERY),
+                'listListeners',
+                ['spaceId' => $spaceId],
+            );
 
-            return new WebhookListenerCollection(...array_map([$this, 'mapToWebhookListener'], $data));
+            return new WebhookListenerCollection(...array_map([$this, 'mapToWebhookListener'], $records));
+        } catch (WebhookManagementException $e) {
+            throw $e;
         } catch (\Throwable $e) {
             $this->logger->error('Failed to list the webhook listeners.', ['spaceId' => $spaceId, 'exception' => $e]);
 

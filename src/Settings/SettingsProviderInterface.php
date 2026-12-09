@@ -28,6 +28,14 @@ interface SettingsProviderInterface
     public function getLineItemConsistencyEnabled(): ?bool;
 
     /**
+     * The largest gap between the line items and the expected total that the
+     * adjustment line may balance, in minor units of the transaction's currency
+     * (cents for EUR, yen for JPY, fils for BHD). A larger gap aborts the checkout.
+     * Return null for the default of 10 (0.10 EUR, 10 JPY, 0.010 BHD).
+     */
+    public function getLineItemConsistencyMaxMinorUnits(): ?int;
+
+    /**
      * The rounding strategy code (e.g., 'BY_LINE_ITEM' or 'BY_TOTAL').
      */
     public function getLineItemRoundingStrategy(): ?RoundingStrategy;

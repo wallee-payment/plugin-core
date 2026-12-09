@@ -101,18 +101,8 @@ class InvoiceGateway implements InvoiceGatewayInterface
     {
         $this->logger->debug('Gateway: Searching transaction invoices.', ['spaceId' => $spaceId]);
 
-        // V2 Search: build the 'field:value' query string.
-        $queryParts = [];
-        foreach ($criteria->filters as $field => $value) {
-            $queryParts[] = "$field:$value";
-        }
-        $queryString = implode(' ', $queryParts);
-
-        // The V2 'order' parameter follows the 'field:DIRECTION' format.
-        $order = null;
-        if ($criteria->sortField !== null) {
-            $order = $criteria->sortField . ':' . ($criteria->sortOrder ?? 'DESC');
-        }
+        $queryString = SearchQueryBuilder::query($criteria->filters);
+        $order = SearchQueryBuilder::order($criteria->sortField, $criteria->sortOrder);
 
         try {
             $results = $this->transactionInvoicesService->getPaymentTransactionsInvoicesSearch($spaceId, self::EXPAND, $criteria->limit, null, $order, $queryString);

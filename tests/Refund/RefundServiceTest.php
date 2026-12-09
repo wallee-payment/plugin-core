@@ -7,6 +7,7 @@ namespace Wallee\PluginCore\Tests\Refund;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyRoundingService;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\Log\LoggerInterface;
@@ -21,12 +22,26 @@ use Wallee\PluginCore\Refund\RefundGatewayInterface;
 use Wallee\PluginCore\Refund\RefundService;
 use Wallee\PluginCore\Refund\State as StateEnum;
 use Wallee\PluginCore\Refund\Type as TypeEnum;
+use Wallee\PluginCore\SharedKernel\SearchFilter;
+use Wallee\PluginCore\SharedKernel\SearchOperator;
+use Wallee\PluginCore\Transaction\Invoice\Invoice;
+use Wallee\PluginCore\Transaction\Invoice\InvoiceCollection;
+use Wallee\PluginCore\Transaction\Invoice\InvoiceSearchCriteria;
+use Wallee\PluginCore\Transaction\Invoice\InvoiceService;
+use Wallee\PluginCore\Transaction\Invoice\State as InvoiceState;
 use Wallee\PluginCore\Transaction\Transaction;
 use Wallee\PluginCore\Transaction\TransactionService;
 
 class RefundServiceTest extends TestCase
 {
+    /** @var Refund[] The refunds the gateway reports for the transaction. */
+    private array $existingRefunds = [];
     private MockObject|RefundGatewayInterface $gateway;
+    /** @var InvoiceSearchCriteria[] */
+    private array $invoiceSearches = [];
+    /** @var Invoice[] The invoices the invoice search finds. */
+    private array $invoices = [];
+    private MockObject|InvoiceService $invoiceService;
     private MockObject|TransactionService $transactionService;
     private MockObject|LoggerInterface $logger;
     private RefundService $service;
@@ -35,11 +50,25 @@ class RefundServiceTest extends TestCase
     {
         $this->gateway = $this->createMock(RefundGatewayInterface::class);
         $this->transactionService = $this->createMock(TransactionService::class);
+        $this->invoiceService = $this->createMock(InvoiceService::class);
         $this->logger = $this->createMock(LoggerInterface::class);
+
+        // Tests set $existingRefunds and $invoices to shape what is left on the transaction.
+        $this->gateway->method('findByTransaction')->willReturnCallback(
+            fn (): RefundCollection => new RefundCollection(...$this->existingRefunds),
+        );
+        $this->invoiceService->method('search')->willReturnCallback(
+            function (int $spaceId, InvoiceSearchCriteria $criteria): InvoiceCollection {
+                $this->invoiceSearches[] = $criteria;
+
+                return new InvoiceCollection(...$this->invoices);
+            },
+        );
 
         $this->service = new RefundService(
             $this->gateway,
             $this->transactionService,
+            $this->invoiceService,
             $this->logger,
         );
     }
@@ -53,6 +82,7 @@ class RefundServiceTest extends TestCase
         $transaction->id = $transactionId;
         $transaction->authorizedAmount = 100.00;
         $transaction->refundedAmount = 0.00;
+        $transaction->lineItems = [$this->lineItem('item-a', 1, 100.00)];
 
         $this->transactionService->method('getTransaction')
             ->willReturn($transaction);
@@ -65,7 +95,7 @@ class RefundServiceTest extends TestCase
         );
 
         $this->expectException(InvalidRefundException::class);
-        $this->expectExceptionMessage("Refund amount 150 exceeds the remaining authorized amount 100 for transaction 123.");
+        $this->expectExceptionMessage("Refund amount 150 exceeds the remaining amount 100 for transaction 123.");
 
         $this->service->createRefund($spaceId, $context);
     }
@@ -84,7 +114,7 @@ class RefundServiceTest extends TestCase
         $transaction = new Transaction();
         $transaction->id = $transactionId;
         $transaction->authorizedAmount = 100.00;
-        $transaction->lineItems = [$itemA];
+        $transaction->lineItems = [$itemA, $this->lineItem('item-b', 1, 50.00)];
 
         $this->transactionService->method('getTransaction')
             ->willReturn($transaction);
@@ -95,7 +125,7 @@ class RefundServiceTest extends TestCase
             merchantReference: 'ref-1',
             type: TypeEnum::MERCHANT_INITIATED_ONLINE,
             lineItems: new RefundLineItemCollection(
-                new RefundLineItem('item-a', 1, 60.00), // Exceeds 50.00
+                new RefundLineItem('item-a', 1, 0.0), // Worth 50.00
             ),
         );
 
@@ -104,7 +134,7 @@ class RefundServiceTest extends TestCase
         $this->expectException(InvalidRefundException::class);
         $this->expectExceptionMessage("Consistency Error: Total provided refund amount (60.00) does not match the sum of line item reductions (50.00) for transaction 123.");
 
-        // The reductions sum to 50.00 but the total claims 60.00: far more than a rounding remainder.
+        // The reductions sum to 50.00 but the total claims 60.00, and the fallback is not allowed.
         $this->service->createRefund($spaceId, $context);
     }
 
@@ -116,6 +146,7 @@ class RefundServiceTest extends TestCase
         $transaction = new Transaction();
         $transaction->id = $transactionId;
         $transaction->authorizedAmount = 100.00;
+        $transaction->lineItems = [$this->lineItem('item-a', 1, 100.00)];
 
         $this->transactionService->method('getTransaction')
             ->willReturn($transaction);
@@ -150,6 +181,7 @@ class RefundServiceTest extends TestCase
         $transaction = new Transaction();
         $transaction->id = $transactionId;
         $transaction->authorizedAmount = 100.00;
+        $transaction->lineItems = [$this->lineItem('item-a', 1, 100.00)];
 
         $this->transactionService->method('getTransaction')
             ->willReturn($transaction);
@@ -184,6 +216,7 @@ class RefundServiceTest extends TestCase
         $transaction = new Transaction();
         $transaction->id = $transactionId;
         $transaction->authorizedAmount = 100.00;
+        $transaction->lineItems = [$this->lineItem('item-a', 1, 100.00)];
 
         $this->transactionService->method('getTransaction')
             ->willReturn($transaction);
@@ -209,32 +242,34 @@ class RefundServiceTest extends TestCase
         $spaceId = 1;
         $transactionId = 123;
 
+        // 2 units for 0.03 (0.015 each): returning 1 is worth 0.02 and reducing the kept
+        // unit by its full 0.015 is worth 0.02 too, each rounded half up: 0.04 > 0.03.
         $itemA = new LineItem();
         $itemA->uniqueId = 'item-a';
         $itemA->quantity = 2;
-        $itemA->amountIncludingTax = 50.00; // 25.00 each
-        $itemA->unitPriceIncludingTax = 25.00;
+        $itemA->amountIncludingTax = 0.03;
+        $itemA->unitPriceIncludingTax = 0.015;
 
         $transaction = new Transaction();
         $transaction->id = $transactionId;
         $transaction->authorizedAmount = 100.00;
-        $transaction->lineItems = [$itemA];
+        $transaction->lineItems = [$itemA, $this->lineItem('item-b', 1, 50.00)];
 
         $this->transactionService->method('getTransaction')
             ->willReturn($transaction);
 
         $context = new RefundContext(
             transactionId: $transactionId,
-            amount: 60.00,
+            amount: 0.04,
             merchantReference: 'ref-1',
             type: TypeEnum::MERCHANT_INITIATED_ONLINE,
             lineItems: new RefundLineItemCollection(
-                new RefundLineItem('item-a', 0, 30.00), // (0*25) + (2*30) = 60.00. Exceeds 50.00
+                new RefundLineItem('item-a', 1, 0.015),
             ),
         );
 
         $this->expectException(InvalidRefundException::class);
-        $this->expectExceptionMessage("Refund amount 60.00 for item 'item-a' exceeds original item amount 50.00 in transaction 123.");
+        $this->expectExceptionMessage("Refund amount 0.04 for item 'item-a' exceeds remaining item amount 0.03 in transaction 123.");
 
         $this->service->createRefund($spaceId, $context);
     }
@@ -251,13 +286,7 @@ class RefundServiceTest extends TestCase
         $refundB->id = 2;
         $refundB->amount = 20.00;
 
-        $expectedRefunds = [$refundA, $refundB];
-        $expectedCollection = new RefundCollection(...$expectedRefunds, );
-
-        $this->gateway->expects($this->once())
-            ->method('findByTransaction')
-            ->with($spaceId, $transactionId, )
-            ->willReturn($expectedCollection);
+        $this->existingRefunds = [$refundA, $refundB];
 
         $result = $this->service->getRefunds($spaceId, $transactionId, );
 
@@ -266,7 +295,7 @@ class RefundServiceTest extends TestCase
         $this->assertSame($refundB, $result->all()[1], );
     }
 
-    public function testGetRefundableLineItemsFallsBackToOriginalCart(): void
+    public function testGetRefundableLineItemsFallsBackToTheTransactionWithoutRefundOrInvoice(): void
     {
         $spaceId = 1;
         $transactionId = 123;
@@ -275,7 +304,7 @@ class RefundServiceTest extends TestCase
         $product->uniqueId = 'product-1';
         $product->amountIncludingTax = 100.00;
 
-        // Discounts and zero-amount items must be filtered out of the fallback.
+        // Discount and zero-amount lines are returned too: a full refund needs them.
         $discount = new LineItem();
         $discount->uniqueId = 'discount-1';
         $discount->type = LineItem::TYPE_DISCOUNT;
@@ -289,12 +318,7 @@ class RefundServiceTest extends TestCase
         $transaction->id = $transactionId;
         $transaction->lineItems = [$product, $discount, $freeGift];
 
-        // No successful refunds exist, so the original cart is refundable.
-        $this->gateway->expects($this->once())
-            ->method('findByTransaction')
-            ->with($spaceId, $transactionId)
-            ->willReturn(new RefundCollection());
-
+        // No refund and no invoice exist, so the transaction's line items are refundable.
         $this->transactionService->expects($this->once())
             ->method('getTransaction')
             ->with($spaceId, $transactionId)
@@ -302,11 +326,11 @@ class RefundServiceTest extends TestCase
 
         $result = $this->service->getRefundableLineItems($spaceId, $transactionId);
 
-        $this->assertCount(1, $result);
-        $this->assertSame($product, $result->first());
+        $this->assertSame([$product, $discount, $freeGift], $result->all());
+        $this->assertCount(1, $this->invoiceSearches);
     }
 
-    public function testGetRefundableLineItemsReturnsLatestSuccessfulReducedState(): void
+    public function testGetRefundableLineItemsSkipsANewerFailedRefund(): void
     {
         $spaceId = 1;
         $transactionId = 123;
@@ -321,7 +345,7 @@ class RefundServiceTest extends TestCase
         $remainingItem->uniqueId = 'product-1';
         $remainingItem->amountIncludingTax = 50.00;
 
-        // A discount in the reduced state must be filtered out client-side.
+        // A discount in the reduced state is returned with the product.
         $remainingDiscount = new LineItem();
         $remainingDiscount->uniqueId = 'discount-1';
         $remainingDiscount->type = LineItem::TYPE_DISCOUNT;
@@ -339,19 +363,16 @@ class RefundServiceTest extends TestCase
         $failed->state = StateEnum::FAILED;
         $failed->createdOn = new \DateTimeImmutable('2026-01-03T10:00:00Z');
 
-        $this->gateway->expects($this->once())
-            ->method('findByTransaction')
-            ->with($spaceId, $transactionId)
-            ->willReturn(new RefundCollection($older, $latest, $failed));
+        $this->existingRefunds = [$older, $latest, $failed];
 
-        // The original transaction must not be fetched when a successful refund exists.
+        // Neither the invoice nor the transaction is read when a refund exists.
         $this->transactionService->expects($this->never())
             ->method('getTransaction');
 
         $result = $this->service->getRefundableLineItems($spaceId, $transactionId);
 
-        $this->assertCount(1, $result);
-        $this->assertSame($remainingItem, $result->first());
+        $this->assertSame([$remainingItem, $remainingDiscount], $result->all());
+        $this->assertSame([], $this->invoiceSearches);
     }
 
     public function testGetRefundableLineItemsThrowsWhenLatestSuccessfulRefundReportsNoReducedState(): void
@@ -364,13 +385,12 @@ class RefundServiceTest extends TestCase
         $refund->state = StateEnum::SUCCESSFUL;
         $refund->reducedLineItems = null;
 
-        $this->gateway->method('findByTransaction')
-            ->willReturn(new RefundCollection($refund));
+        $this->existingRefunds = [$refund];
 
         $this->transactionService->expects($this->never())->method('getTransaction');
 
         $this->expectException(RefundException::class);
-        $this->expectExceptionMessage('Successful refund 7 of transaction 123 in space 1 reports no reduced line items.');
+        $this->expectExceptionMessage('Refund 7 of transaction 123 in space 1 reports no reduced line items.');
 
         $this->service->getRefundableLineItems($spaceId, $transactionId);
     }
@@ -382,13 +402,12 @@ class RefundServiceTest extends TestCase
         $refund->state = StateEnum::SUCCESSFUL;
         $refund->reducedLineItems = new LineItemCollection();
 
-        $this->gateway->method('findByTransaction')
-            ->willReturn(new RefundCollection($refund));
+        $this->existingRefunds = [$refund];
 
         $this->assertCount(0, $this->service->getRefundableLineItems(1, 123));
     }
 
-    public function testRefundFailsOnDiscountItem(): void
+    public function testDiscountLineRejectsAPositiveUnitPriceReduction(): void
     {
         $spaceId = 1;
         $transactionId = 123;
@@ -402,7 +421,7 @@ class RefundServiceTest extends TestCase
         $transaction = new Transaction();
         $transaction->id = $transactionId;
         $transaction->authorizedAmount = 50.00;
-        $transaction->lineItems = [$discountItem];
+        $transaction->lineItems = [$this->lineItem('product-1', 1, 60.00), $discountItem];
 
         $this->transactionService->method('getTransaction')->willReturn($transaction);
 
@@ -417,12 +436,12 @@ class RefundServiceTest extends TestCase
         );
 
         $this->expectException(InvalidRefundException::class);
-        $this->expectExceptionMessage("Cannot refund line item 'discount-1'. Discounts cannot be refunded.");
+        $this->expectExceptionMessage("Unit price reduction 10.00 for item 'discount-1' in transaction 123 must have the same sign as the unit price left, -10.00.");
 
         $this->service->createRefund($spaceId, $context);
     }
 
-    public function testRefundFailsOnZeroAmountItem(): void
+    public function testRefundOfZeroIsRejected(): void
     {
         $spaceId = 1;
         $transactionId = 123;
@@ -451,9 +470,41 @@ class RefundServiceTest extends TestCase
         );
 
         $this->expectException(InvalidRefundException::class);
-        $this->expectExceptionMessage("Cannot refund line item 'free-1'. Items with zero or negative amounts cannot be refunded.");
+        $this->expectExceptionMessage("Refund amount 0.00 for transaction 123 must be greater than zero.");
 
         $this->service->createRefund($spaceId, $context);
+    }
+
+    public function testReturnedUnitsAreValuedAsTheirShareOfTheLineTotal(): void
+    {
+        // 3 units for 10.00: returning 2 is worth 6.67, as the API values it, not 2 x 3.33.
+        $item = new LineItem();
+        $item->uniqueId = 'item-a';
+        $item->quantity = 3;
+        $item->amountIncludingTax = 10.00;
+        $item->unitPriceIncludingTax = 3.33;
+        $transaction = new Transaction();
+        $transaction->id = 123;
+        $transaction->currency = 'EUR';
+        $transaction->authorizedAmount = 10.00;
+        $transaction->lineItems = [$item];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+
+        $this->logger->expects($this->never())->method('warning');
+        $this->gateway->expects($this->once())
+            ->method('refund')
+            ->with(1, $this->callback(
+                static fn (RefundContext $sent): bool => $sent->amount === 6.67 && !$sent->lineItems->isEmpty(),
+            ))
+            ->willReturn(new Refund());
+
+        $this->service->createRefund(1, new RefundContext(
+            transactionId: 123,
+            amount: 6.67,
+            merchantReference: 'ref-share',
+            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+            lineItems: new RefundLineItemCollection(new RefundLineItem('item-a', 2, 0.0)),
+        ));
     }
 
     public function testFindByIdDelegatesToGatewayAndReturnsRefund(): void
@@ -482,8 +533,8 @@ class RefundServiceTest extends TestCase
 
     #[DataProvider('remainingAmountWithFloatNoiseProvider')]
     public function testRefundOfExactRemainingAmountIsNotRejectedByFloatPrecision(
-        float $authorizedAmount,
-        float $refundedAmount,
+        float $productAmount,
+        float $discountAmount,
         float $refundAmount,
     ): void {
         $spaceId = 1;
@@ -491,8 +542,11 @@ class RefundServiceTest extends TestCase
 
         $transaction = new Transaction();
         $transaction->id = $transactionId;
-        $transaction->authorizedAmount = $authorizedAmount;
-        $transaction->refundedAmount = $refundedAmount;
+        $transaction->authorizedAmount = $productAmount;
+        $transaction->lineItems = [
+            $this->lineItem('product-1', 1, $productAmount),
+            $this->lineItem('discount-1', 1, $discountAmount, LineItem::TYPE_DISCOUNT),
+        ];
 
         $this->transactionService->method('getTransaction')
             ->willReturn($transaction);
@@ -521,9 +575,10 @@ class RefundServiceTest extends TestCase
      */
     public static function remainingAmountWithFloatNoiseProvider(): array
     {
+        // product line amount, discount line amount, refund amount
         return [
-            '115.57 - 28.43' => [115.57, 28.43, 87.14],
-            '110.53 - 34.49' => [110.53, 34.49, 76.04],
+            '115.57 - 28.43' => [115.57, -28.43, 87.14],
+            '110.53 - 34.49' => [110.53, -34.49, 76.04],
         ];
     }
 
@@ -535,12 +590,19 @@ class RefundServiceTest extends TestCase
         $item->amountIncludingTax = $itemAmount;
         $item->unitPriceIncludingTax = $itemAmount;
 
+        // A second line keeps the remaining total above the first line's amount.
+        $other = new LineItem();
+        $other->uniqueId = 'item-b';
+        $other->quantity = 1;
+        $other->amountIncludingTax = 100.000 - $itemAmount;
+        $other->unitPriceIncludingTax = 100.000 - $itemAmount;
+
         $transaction = new Transaction();
         $transaction->id = $transactionId;
         $transaction->currency = 'KWD';
         $transaction->authorizedAmount = 100.000;
         $transaction->refundedAmount = 0.0;
-        $transaction->lineItems = [$item];
+        $transaction->lineItems = [$item, $other];
 
         return $transaction;
     }
@@ -551,7 +613,10 @@ class RefundServiceTest extends TestCase
         $transaction->id = 123;
         $transaction->currency = 'KWD';
         $transaction->authorizedAmount = 115.570;
-        $transaction->refundedAmount = 28.430;
+        $transaction->lineItems = [
+            $this->lineItem('product-1', 1, 115.570),
+            $this->lineItem('discount-1', 1, -28.430, LineItem::TYPE_DISCOUNT),
+        ];
 
         $this->transactionService->method('getTransaction')->willReturn($transaction);
         $this->gateway->expects($this->once())->method('refund')->willReturn(new Refund());
@@ -571,7 +636,7 @@ class RefundServiceTest extends TestCase
         $this->gateway->expects($this->never())->method('refund');
 
         $this->expectException(InvalidRefundException::class);
-        $this->expectExceptionMessage("Refund amount 10.005 for item 'item-a' exceeds original item amount 10.000 in transaction 123.");
+        $this->expectExceptionMessage("Unit price reduction 10.005 for item 'item-a' exceeds the unit price left, 10.000, in transaction 123.");
 
         // 10.005 KWD against a 10.000 KWD item: 5 fils too much.
         $this->service->createRefund(1, new RefundContext(
@@ -631,118 +696,8 @@ class RefundServiceTest extends TestCase
         $this->service->createRefund(1, $context);
     }
 
-    public function testFallsBackToAmountOnlyWhenReductionsDoNotMatchAmount(): void
-    {
-        $this->transactionService->method('getTransaction')
-            ->willReturn($this->threeUnitTransaction(123));
 
-        // 1.00 over 3 units cannot be split into whole-cent reductions: 3 x 0.33 = 0.99.
-        $context = new RefundContext(
-            transactionId: 123,
-            amount: 1.00,
-            merchantReference: 'ref-remainder',
-            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
-            lineItems: new RefundLineItemCollection(
-                new RefundLineItem('item-a', 0, 0.33),
-            ),
-            externalId: 'external-1',
-        );
 
-        $this->logger->expects($this->once())
-            ->method('warning')
-            ->with($this->stringContains('falling back to Amount-Only refund'));
-
-        $expectedRefund = new Refund();
-        $expectedRefund->id = 888;
-
-        $this->gateway->expects($this->once())
-            ->method('refund')
-            ->with(1, $this->callback(
-                static fn (RefundContext $sent): bool => $sent->lineItems->isEmpty()
-                    && $sent->transactionId === 123
-                    && $sent->amount === 1.00
-                    && $sent->merchantReference === 'ref-remainder'
-                    && $sent->type === TypeEnum::MERCHANT_INITIATED_ONLINE
-                    && $sent->externalId === 'external-1',
-            ))
-            ->willReturn($expectedRefund);
-
-        $this->assertSame($expectedRefund, $this->service->createRefund(1, $context));
-    }
-
-    /**
-     * Each case builds one line item of $quantity units at $unitPrice and refunds it with a single
-     * reduction. The reductions sum to ($returnedQuantity * $unitPrice) + (remaining * $unitPriceReduction),
-     * and $amount is what the caller asks for. The tolerance is one smallest currency unit per remaining unit.
-     */
-    #[DataProvider('roundingToleranceProvider')]
-    public function testRoundingTolerance(
-        string $currency,
-        int $quantity,
-        float $unitPrice,
-        float $returnedQuantity,
-        float $unitPriceReduction,
-        float $amount,
-        string $expected,
-    ): void {
-        $this->transactionService->method('getTransaction')
-            ->willReturn($this->transactionWithItem($quantity, $unitPrice, $currency));
-
-        $context = new RefundContext(
-            transactionId: 123,
-            amount: $amount,
-            merchantReference: 'ref-tolerance',
-            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
-            lineItems: new RefundLineItemCollection(
-                new RefundLineItem('item-a', $returnedQuantity, $unitPriceReduction),
-            ),
-        );
-
-        if ($expected === 'rejected') {
-            $this->gateway->expects($this->never())->method('refund');
-            $this->expectException(InvalidRefundException::class);
-            $this->expectExceptionMessage('Consistency Error');
-
-            $this->service->createRefund(1, $context);
-
-            return;
-        }
-
-        $this->gateway->expects($this->once())
-            ->method('refund')
-            ->with(1, $this->callback(
-                static fn (RefundContext $sent): bool => $expected === 'kept'
-                    ? $sent === $context
-                    : $sent->lineItems->isEmpty() && $sent->amount === $amount,
-            ))
-            ->willReturn(new Refund());
-
-        $this->service->createRefund(1, $context);
-    }
-
-    /**
-     * @return array<string, array{string, int, float, float, float, float, string}>
-     */
-    public static function roundingToleranceProvider(): array
-    {
-        // currency, quantity, unit price, returned quantity, unit price reduction, amount, expected
-        return [
-            'exact match keeps the line items' => ['EUR', 3, 1.00, 0, 0.33, 0.99, 'kept'],
-            'one cent over 3 units' => ['EUR', 3, 1.00, 0, 0.33, 1.00, 'fallback'],
-            'reductions above the amount' => ['EUR', 3, 1.00, 0, 0.34, 1.00, 'fallback'],
-            'at the tolerance of 3 units' => ['EUR', 3, 1.00, 0, 0.33, 1.02, 'fallback'],
-            'five cents beyond 3 units' => ['EUR', 3, 1.00, 0, 0.33, 1.04, 'rejected'],
-            'at the tolerance of 7 units' => ['EUR', 7, 1.00, 0, 0.14, 1.05, 'fallback'],
-            'one cent past the tolerance of 7 units' => ['EUR', 7, 1.00, 0, 0.14, 1.06, 'rejected'],
-            'returned unit leaves 3 units, within tolerance' => ['EUR', 4, 2.50, 1, 0.33, 3.52, 'fallback'],
-            'returned unit leaves 3 units, beyond tolerance' => ['EUR', 4, 2.50, 1, 0.33, 3.53, 'rejected'],
-            'all units returned leaves no tolerance' => ['EUR', 2, 5.00, 2, 0.0, 9.99, 'rejected'],
-            'three-decimal currency within tolerance' => ['KWD', 3, 1.000, 0, 0.333, 1.000, 'fallback'],
-            'three-decimal currency beyond tolerance' => ['KWD', 3, 1.000, 0, 0.333, 1.004, 'rejected'],
-            'zero-decimal currency within tolerance' => ['JPY', 3, 100.0, 0, 33.0, 100.0, 'fallback'],
-            'zero-decimal currency beyond tolerance' => ['JPY', 3, 100.0, 0, 33.0, 103.0, 'rejected'],
-        ];
-    }
 
     private function transactionWithItem(int $quantity, float $unitPrice, string $currency): Transaction
     {
@@ -766,19 +721,13 @@ class RefundServiceTest extends TestCase
         $this->transactionService->method('getTransaction')
             ->willReturn($this->threeUnitTransaction(123));
         $this->gateway->expects($this->never())->method('refund');
+        $this->logger->expects($this->never())->method('warning');
 
         $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('Refund amount 3.01 exceeds the remaining amount 3 for transaction 123.');
 
         // Mismatching reductions AND an amount above the 3.00 balance: still rejected.
-        $this->service->createRefund(1, new RefundContext(
-            transactionId: 123,
-            amount: 3.01,
-            merchantReference: 'ref-too-much',
-            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
-            lineItems: new RefundLineItemCollection(
-                new RefundLineItem('item-a', 0, 0.33),
-            ),
-        ));
+        $this->service->createRefund(1, $this->refundAllowingFallback(3.01, new RefundLineItem('item-a', 0, 0.33)));
     }
 
     private function threeUnitTransaction(int $transactionId): Transaction
@@ -796,4 +745,579 @@ class RefundServiceTest extends TestCase
 
         return $transaction;
     }
+
+    /**
+     * @return array<string, array{float, bool}>
+     */
+    public static function remainingAfterARefundProvider(): array
+    {
+        return [
+            'the base total is accepted' => [6.67, true],
+            'one cent above the base total is rejected' => [6.68, false],
+        ];
+    }
+
+    public function testBaseIsTheLatestRefundThatHasNotFailedEvenWhenPending(): void
+    {
+        $successful = $this->refundLeaving(1, StateEnum::SUCCESSFUL, '2026-01-01T10:00:00Z', $this->lineItem('item-a', 3, 10.00));
+        $pendingLine = $this->lineItem('item-a', 2, 6.67);
+        $pending = $this->refundLeaving(2, StateEnum::PENDING, '2026-01-02T10:00:00Z', $pendingLine);
+        $this->existingRefunds = [$pending, $successful];
+
+        $this->transactionService->expects($this->never())->method('getTransaction');
+
+        $result = $this->service->getRefundableLineItems(1, 123);
+
+        $this->assertCount(1, $result);
+        $this->assertSame($pendingLine, $result->first());
+        $this->assertSame([], $this->invoiceSearches);
+    }
+
+    public function testANewerFailedRefundIsSkippedWhenRefunding(): void
+    {
+        // The FAILED refund claims nothing is left; the SUCCESSFUL one leaves 6.67.
+        $this->existingRefunds = [
+            $this->refundLeaving(1, StateEnum::SUCCESSFUL, '2026-01-01T10:00:00Z', $this->lineItem('item-a', 2, 6.67)),
+            $this->refundLeaving(2, StateEnum::FAILED, '2026-01-02T10:00:00Z'),
+        ];
+        $this->transactionService->method('getTransaction')->willReturn($this->transactionWithItem(3, 10.00 / 3, 'EUR'));
+        $this->gateway->expects($this->once())->method('refund')->willReturn(new Refund());
+
+        $this->service->createRefund(1, $this->amountOnly(6.67));
+    }
+
+    public function testBaseIsTheInvoiceWhenNoRefundExists(): void
+    {
+        // Partial capture: 1 of 2 units of 50.00 was invoiced.
+        $invoiceLine = $this->lineItem('item-a', 1, 50.00);
+        $this->invoices = [$this->invoiceWith($invoiceLine)];
+
+        $result = $this->service->getRefundableLineItems(1, 123);
+
+        $this->assertCount(1, $result);
+        $this->assertSame($invoiceLine, $result->first());
+
+        // The newest invoice of the transaction that is not canceled.
+        $this->assertCount(1, $this->invoiceSearches);
+        $criteria = $this->invoiceSearches[0];
+        $this->assertSame(1, $criteria->limit);
+        $this->assertSame('id', $criteria->sortField);
+        $this->assertSame('DESC', $criteria->sortOrder);
+        $this->assertSame(123, $criteria->filters['completion.lineItemVersion.transaction.id']);
+        $operatorFilters = array_values(array_filter($criteria->filters, static fn ($filter): bool => $filter instanceof SearchFilter));
+        $this->assertEquals([new SearchFilter('state', SearchOperator::NOT_EQUALS, 'CANCELED')], $operatorFilters);
+    }
+
+    public function testPartialCaptureRejectsReturningMoreUnitsThanInvoiced(): void
+    {
+        $this->givenPartiallyCapturedTransaction();
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage("Refund quantity 2 for item 'item-a' exceeds remaining quantity 1 in transaction 123.");
+
+        $this->service->createRefund(1, new RefundContext(
+            transactionId: 123,
+            amount: 50.00,
+            merchantReference: 'ref-two-units',
+            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+            lineItems: new RefundLineItemCollection(new RefundLineItem('item-a', 2, 0.0)),
+        ));
+    }
+
+    public function testPartialCaptureRejectsAnAmountAboveTheInvoice(): void
+    {
+        $this->givenPartiallyCapturedTransaction();
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('Refund amount 60 exceeds the remaining amount 50 for transaction 123.');
+
+        $this->service->createRefund(1, $this->amountOnly(60.00));
+    }
+
+    public function testPartialCaptureAcceptsTheInvoicedAmount(): void
+    {
+        $this->givenPartiallyCapturedTransaction();
+        $context = $this->amountOnly(50.00);
+        $this->gateway->expects($this->once())
+            ->method('refund')
+            ->with(1, $this->identicalTo($context))
+            ->willReturn(new Refund());
+
+        $this->service->createRefund(1, $context);
+    }
+
+    public function testBaseIsTheTransactionWithoutRefundOrInvoice(): void
+    {
+        $transaction = $this->transactionWithItem(2, 50.00, 'EUR');
+        $this->transactionService->expects($this->once())->method('getTransaction')->willReturn($transaction);
+        $this->gateway->expects($this->once())->method('refund')->willReturn(new Refund());
+
+        $this->service->createRefund(1, $this->amountOnly(100.00));
+
+        $this->assertCount(1, $this->invoiceSearches);
+    }
+
+    public function testQuantityReductionIsValuedAgainstTheBaseLine(): void
+    {
+        // The original line is 3 x 10.00; after a refund 2 units for 6.67 are left.
+        // Returning 1 is worth 3.34 against what is left (3.33 against the original line).
+        $this->existingRefunds = [
+            $this->refundLeaving(1, StateEnum::SUCCESSFUL, '2026-01-01T10:00:00Z', $this->lineItem('item-a', 2, 6.67)),
+        ];
+        $item = $this->lineItem('item-a', 3, 10.00);
+        $transaction = $this->transactionWithItem(3, 10.00 / 3, 'EUR');
+        $transaction->lineItems = [$item];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+
+        $context = new RefundContext(
+            transactionId: 123,
+            amount: 3.34,
+            merchantReference: 'ref-one-of-two',
+            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+            lineItems: new RefundLineItemCollection(new RefundLineItem('item-a', 1, 0.0)),
+        );
+
+        $this->logger->expects($this->never())->method('warning');
+        $this->gateway->expects($this->once())
+            ->method('refund')
+            ->with(1, $this->identicalTo($context))
+            ->willReturn(new Refund());
+
+        $this->service->createRefund(1, $context);
+    }
+
+    #[DataProvider('remainingAfterARefundProvider')]
+    public function testRemainingAmountIsTheBaseTotal(float $amount, bool $accepted): void
+    {
+        // The transaction does not count the refund yet (authorized 10.00, refunded 0.00),
+        // but its reduced line items leave 6.67.
+        $this->existingRefunds = [
+            $this->refundLeaving(1, StateEnum::PENDING, '2026-01-01T10:00:00Z', $this->lineItem('item-a', 2, 6.67)),
+        ];
+        $transaction = $this->transactionWithItem(3, 10.00 / 3, 'EUR');
+        $transaction->refundedAmount = 0.0;
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+
+        if (!$accepted) {
+            $this->gateway->expects($this->never())->method('refund');
+            $this->expectException(InvalidRefundException::class);
+            $this->expectExceptionMessage('Refund amount 6.68 exceeds the remaining amount 6.67 for transaction 123.');
+        } else {
+            $this->gateway->expects($this->once())->method('refund')->willReturn(new Refund());
+        }
+
+        $this->service->createRefund(1, $this->amountOnly($amount));
+    }
+
+    private function amountOnly(float $amount): RefundContext
+    {
+        return new RefundContext(
+            transactionId: 123,
+            amount: $amount,
+            merchantReference: 'ref-amount',
+            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+        );
+    }
+
+    /**
+     * A cart of 2 x 50.00 of which 1 unit was captured and invoiced.
+     */
+    private function givenPartiallyCapturedTransaction(): void
+    {
+        $this->transactionService->method('getTransaction')->willReturn($this->transactionWithItem(2, 50.00, 'EUR'));
+        $this->invoices = [$this->invoiceWith($this->lineItem('item-a', 1, 50.00))];
+    }
+
+    private function invoiceWith(LineItem ...$lineItems): Invoice
+    {
+        $invoice = new Invoice();
+        $invoice->id = 900;
+        $invoice->state = InvoiceState::OPEN;
+        $invoice->lineItems = new LineItemCollection(...$lineItems);
+
+        return $invoice;
+    }
+
+    private function lineItem(string $uniqueId, float $quantity, float $amount, string $type = LineItem::TYPE_PRODUCT): LineItem
+    {
+        $item = new LineItem();
+        $item->uniqueId = $uniqueId;
+        $item->type = $type;
+        $item->quantity = $quantity;
+        $item->amountIncludingTax = $amount;
+        $item->unitPriceIncludingTax = $quantity != 0.0 ? round($amount / $quantity, 2) : $amount;
+
+        return $item;
+    }
+
+    private function refundLeaving(int $id, StateEnum $state, string $createdOn, LineItem ...$reducedLineItems): Refund
+    {
+        $refund = new Refund();
+        $refund->id = $id;
+        $refund->state = $state;
+        $refund->createdOn = new \DateTimeImmutable($createdOn);
+        $refund->reducedLineItems = $state === StateEnum::FAILED ? null : new LineItemCollection(...$reducedLineItems);
+
+        return $refund;
+    }
+
+    /**
+     * @return array<string, array{float, float, float, bool}>
+     */
+    public static function unitPriceReductionProvider(): array
+    {
+        // line quantity, line amount, unit price reduction, accepted
+        return [
+            '3 / 10.00: 3.33 fits the unit price 3.33333333' => [3, 10.00, 3.33, true],
+            '3 / 10.00: 3.34 is above it' => [3, 10.00, 3.34, false],
+            '3 / 10.00: the opposite sign' => [3, 10.00, -1.00, false],
+            '2 / 6.67: 3.335 equals the unit price 3.335' => [2, 6.67, 3.335, true],
+            '2 / 6.67: 3.33 fits' => [2, 6.67, 3.33, true],
+            '2 / 6.67: 3.34 is above it, though 3.335 rounds to 3.34' => [2, 6.67, 3.34, false],
+        ];
+    }
+
+    public function testProductAndDiscountRefundedTogetherAreSent(): void
+    {
+        $this->givenProductWithDiscount();
+        $context = $this->refundOf(90.00, new RefundLineItem('product-1', 1, 0.0), new RefundLineItem('discount-1', 1, 0.0));
+
+        $this->logger->expects($this->never())->method('warning');
+        $this->gateway->expects($this->once())
+            ->method('refund')
+            ->with(1, $this->identicalTo($context))
+            ->willReturn(new Refund());
+
+        $this->service->createRefund(1, $context);
+    }
+
+    public function testProductRefundedWithoutItsDiscountIsRejected(): void
+    {
+        $this->givenProductWithDiscount();
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('The refund would leave a negative total of -10.00 on transaction 123.');
+
+        $this->service->createRefund(1, $this->refundOf(100.00, new RefundLineItem('product-1', 1, 0.0)));
+    }
+
+    public function testDiscountRefundedAloneIsRejected(): void
+    {
+        $this->givenProductWithDiscount();
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('The line item reductions add up to -10.00 for transaction 123; a refund must be greater than zero.');
+
+        $this->service->createRefund(1, $this->refundOf(10.00, new RefundLineItem('discount-1', 1, 0.0)));
+    }
+
+    public function testNegativeReturnedQuantityIsRejected(): void
+    {
+        $this->transactionService->method('getTransaction')->willReturn($this->transactionWithItem(3, 1.00, 'EUR'));
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage("Refund quantity -1 for item 'item-a' in transaction 123 cannot be negative.");
+
+        $this->service->createRefund(1, $this->refundOf(1.00, new RefundLineItem('item-a', -1, 0.5)));
+    }
+
+    #[DataProvider('unitPriceReductionProvider')]
+    public function testUnitPriceReductionMustFitTheUnitPriceLeft(
+        float $quantity,
+        float $lineAmount,
+        float $unitPriceReduction,
+        bool $accepted,
+    ): void {
+        $transaction = $this->transactionWithItem((int) $quantity, $lineAmount / $quantity, 'EUR');
+        $transaction->lineItems = [$this->lineItem('item-a', $quantity, $lineAmount)];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+
+        $amount = CurrencyRoundingService::round($unitPriceReduction * $quantity, 'EUR');
+        $context = $this->refundOf(abs($amount), new RefundLineItem('item-a', 0, $unitPriceReduction));
+
+        if ($accepted) {
+            $this->gateway->expects($this->once())->method('refund')->with(1, $this->identicalTo($context))->willReturn(new Refund());
+        } else {
+            $this->gateway->expects($this->never())->method('refund');
+            $this->expectException(InvalidRefundException::class);
+            $this->expectExceptionMessage("Unit price reduction");
+        }
+
+        $this->service->createRefund(1, $context);
+    }
+
+    public function testLineWithNoQuantityLeftAcceptsOnlyAZeroReduction(): void
+    {
+        $transaction = $this->transactionWithItem(1, 10.00, 'EUR');
+        $transaction->lineItems = [$this->lineItem('item-a', 1, 10.00), $this->lineItem('item-b', 0, 0.0)];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage("Unit price reduction 0.01 for item 'item-b' in transaction 123 is not allowed: no quantity is left on the line.");
+
+        $this->service->createRefund(1, $this->refundOf(
+            10.00,
+            new RefundLineItem('item-a', 1, 0.0),
+            new RefundLineItem('item-b', 0, 0.01),
+        ));
+    }
+
+
+    /**
+     * A product of 100.00 with a discount line of -10.00 on the order.
+     */
+    private function givenProductWithDiscount(): void
+    {
+        $transaction = $this->transactionWithItem(1, 90.00, 'EUR');
+        $transaction->lineItems = [
+            $this->lineItem('product-1', 1, 100.00),
+            $this->lineItem('discount-1', 1, -10.00, LineItem::TYPE_DISCOUNT),
+        ];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+    }
+
+    private function refundOf(?float $amount, RefundLineItem ...$lineItems): RefundContext
+    {
+        return new RefundContext(
+            transactionId: 123,
+            amount: $amount,
+            merchantReference: 'ref-lines',
+            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+            lineItems: new RefundLineItemCollection(...$lineItems),
+        );
+    }
+
+    public function testLineItemsWithoutAnAmountAreSentWithoutOne(): void
+    {
+        // 2 of 3 units of a 10.00 line: the API computes 6.67 itself.
+        $transaction = $this->transactionWithItem(3, 10.00 / 3, 'EUR');
+        $transaction->lineItems = [$this->lineItem('item-a', 3, 10.00)];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+        $context = $this->refundOf(null, new RefundLineItem('item-a', 2, 0.0));
+
+        $this->logger->expects($this->never())->method('warning');
+        $this->gateway->expects($this->once())
+            ->method('refund')
+            ->with(1, $this->callback(
+                static fn (RefundContext $sent): bool => $sent === $context && $sent->amount === null,
+            ))
+            ->willReturn(new Refund());
+
+        $this->service->createRefund(1, $context);
+    }
+
+    public function testLineItemsWithoutAnAmountAreCheckedAgainstTheSumOfTheReductions(): void
+    {
+        // 2 of 3 units of a 10.00 line are worth 6.67, but a -5.00 discount leaves only 5.00.
+        $transaction = $this->transactionWithItem(3, 10.00 / 3, 'EUR');
+        $transaction->lineItems = [
+            $this->lineItem('item-a', 3, 10.00),
+            $this->lineItem('discount-1', 1, -5.00, LineItem::TYPE_DISCOUNT),
+        ];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('The refund would leave a negative total of -1.67 on transaction 123.');
+
+        $this->service->createRefund(1, $this->refundOf(null, new RefundLineItem('item-a', 2, 0.0)));
+    }
+
+    public function testDiscountAloneWithoutAnAmountIsRejected(): void
+    {
+        $this->givenProductWithDiscount();
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('The line item reductions add up to -10.00 for transaction 123; a refund must be greater than zero.');
+
+        $this->service->createRefund(1, $this->refundOf(null, new RefundLineItem('discount-1', 1, 0.0)));
+    }
+
+    public function testRefundWithoutLineItemsOrAmountIsRejected(): void
+    {
+        $this->transactionService->method('getTransaction')->willReturn($this->transactionWithItem(1, 10.00, 'EUR'));
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('Refund for transaction 123 has neither line items nor an amount: an amount-only refund needs an amount.');
+
+        $this->service->createRefund(1, $this->refundOf(null));
+    }
+    /**
+     * A line of 3 mugs for 10.00.
+     */
+    private function givenThreeMugsForTen(): void
+    {
+        $transaction = $this->transactionWithItem(3, 10.00 / 3, 'EUR');
+        $transaction->lineItems = [$this->lineItem('item-a', 3, 10.00)];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+    }
+
+    private function refundAllowingFallback(?float $amount, RefundLineItem ...$lineItems): RefundContext
+    {
+        return new RefundContext(
+            transactionId: 123,
+            amount: $amount,
+            merchantReference: 'ref-fallback',
+            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+            lineItems: new RefundLineItemCollection(...$lineItems),
+            allowAmountOnlyFallback: true,
+        );
+    }
+
+    /**
+     * @return array<string, array{string, int, float, float, float, float}>
+     */
+    public static function amountMismatchProvider(): array
+    {
+        // currency, quantity, unit price, returned quantity, unit price reduction, amount
+        return [
+            'one cent over the reductions' => ['EUR', 3, 1.00, 0, 0.33, 1.00],
+            'one cent under the reductions' => ['EUR', 3, 1.00, 0, 0.34, 1.01],
+            'two units of a 3 for 10.00 line plus 2.00 of shipping' => ['EUR', 3, 10.00 / 3, 2, 0.0, 8.67],
+            'three-decimal currency, one fils over' => ['KWD', 3, 1.000, 0, 0.333, 1.000],
+            'zero-decimal currency, one yen over' => ['JPY', 3, 100.0, 0, 33.0, 100.0],
+        ];
+    }
+
+    /**
+     * A gap of any size between the amount and the line items is rejected unless the caller
+     * allows the amount-only fallback.
+     */
+    #[DataProvider('amountMismatchProvider')]
+    public function testMismatchingAmountIsRejectedWithoutTheFallback(
+        string $currency,
+        int $quantity,
+        float $unitPrice,
+        float $returnedQuantity,
+        float $unitPriceReduction,
+        float $amount,
+    ): void {
+        $this->transactionService->method('getTransaction')
+            ->willReturn($this->transactionWithItem($quantity, $unitPrice, $currency));
+        $this->gateway->expects($this->never())->method('refund');
+        $this->logger->expects($this->never())->method('warning');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('Leave the amount out to refund the line items, or allow the amount-only fallback');
+
+        $this->service->createRefund(1, $this->refundOf($amount, new RefundLineItem('item-a', $returnedQuantity, $unitPriceReduction)));
+    }
+
+    public function testMismatchingAmountIsRefundedAmountOnlyWhenTheFallbackIsAllowed(): void
+    {
+        // A credit note returns 2 of 3 mugs (a line of 3 for 10.00: the mugs are worth 6.67)
+        // and also gives back 2.00 of shipping, which is not a line item: 8.67 in all.
+        $this->givenThreeMugsForTen();
+        $context = new RefundContext(
+            transactionId: 123,
+            amount: 8.67,
+            merchantReference: 'credit-note-1',
+            type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+            lineItems: new RefundLineItemCollection(new RefundLineItem('item-a', 2, 0.0)),
+            externalId: 'external-1',
+            allowAmountOnlyFallback: true,
+        );
+
+        $this->logger->expects($this->once())
+            ->method('warning')
+            ->with(
+                $this->stringContains('refunding the amount without line items'),
+                $this->callback(static fn (array $logContext): bool => $logContext['transactionId'] === 123
+                    && $logContext['amount'] === 8.67
+                    && $logContext['lineItemTotal'] === 6.67
+                    && $logContext['gap'] === 2.00),
+            );
+
+        $expectedRefund = new Refund();
+        $expectedRefund->id = 888;
+
+        $this->gateway->expects($this->once())
+            ->method('refund')
+            ->with(1, $this->callback(
+                static fn (RefundContext $sent): bool => $sent->lineItems->isEmpty()
+                    && $sent->transactionId === 123
+                    && $sent->amount === 8.67
+                    && $sent->merchantReference === 'credit-note-1'
+                    && $sent->type === TypeEnum::MERCHANT_INITIATED_ONLINE
+                    && $sent->externalId === 'external-1'
+                    && $sent->allowAmountOnlyFallback,
+            ))
+            ->willReturn($expectedRefund);
+
+        $this->assertSame($expectedRefund, $this->service->createRefund(1, $context));
+    }
+
+    public function testMatchingAmountKeepsTheLineItemsWhenTheFallbackIsAllowed(): void
+    {
+        $this->givenThreeMugsForTen();
+        $context = $this->refundAllowingFallback(6.67, new RefundLineItem('item-a', 2, 0.0));
+
+        $this->logger->expects($this->never())->method('warning');
+        $this->gateway->expects($this->once())
+            ->method('refund')
+            ->with(1, $this->identicalTo($context))
+            ->willReturn(new Refund());
+
+        $this->service->createRefund(1, $context);
+    }
+
+    public function testFallbackDoesNotBypassTheQuantityLeft(): void
+    {
+        $this->givenThreeMugsForTen();
+        $this->gateway->expects($this->never())->method('refund');
+        $this->logger->expects($this->never())->method('warning');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage("Refund quantity 4 for item 'item-a' exceeds remaining quantity 3 in transaction 123.");
+
+        $this->service->createRefund(1, $this->refundAllowingFallback(8.67, new RefundLineItem('item-a', 4, 0.0)));
+    }
+
+    public function testFallbackHasNoEffectWithoutAnAmount(): void
+    {
+        $this->givenThreeMugsForTen();
+        $context = $this->refundAllowingFallback(null, new RefundLineItem('item-a', 2, 0.0));
+
+        $this->logger->expects($this->never())->method('warning');
+        $this->gateway->expects($this->once())
+            ->method('refund')
+            ->with(1, $this->callback(
+                static fn (RefundContext $sent): bool => $sent === $context
+                    && $sent->amount === null
+                    && !$sent->lineItems->isEmpty(),
+            ))
+            ->willReturn(new Refund());
+
+        $this->service->createRefund(1, $context);
+    }
+
+    public function testBrokenRequestIsRejectedNotSentAsAmountOnlyWhenTheFallbackIsAllowed(): void
+    {
+        // The reductions add up to 9.00 (-1.00 + 10.00), not the 9.01 asked, and the
+        // fallback is allowed, but the negative quantity makes the request invalid.
+        $transaction = $this->transactionWithItem(3, 1.00, 'EUR');
+        $transaction->lineItems = [$this->lineItem('item-a', 3, 3.00), $this->lineItem('item-b', 1, 10.00)];
+        $this->transactionService->method('getTransaction')->willReturn($transaction);
+
+        $this->logger->expects($this->never())->method('warning');
+        $this->gateway->expects($this->never())->method('refund');
+
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('cannot be negative');
+
+        $this->service->createRefund(1, $this->refundAllowingFallback(
+            9.01,
+            new RefundLineItem('item-a', -1, 0.0),
+            new RefundLineItem('item-b', 1, 0.0),
+        ));
+    }
+
 }

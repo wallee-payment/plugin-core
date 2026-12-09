@@ -14,7 +14,7 @@ Shop plugins should use the invoice — not the original transaction — to:
 ## Key Components (`Wallee\PluginCore\Transaction\Invoice`)
 
 * **`Invoice`**: Read-only DTO — `id`, `linkedSpaceId`, `linkedTransactionId`, `state`, `amount`, `taxAmount`, `outstandingAmount`, `lineItems` (a `LineItemCollection` of the standard `LineItem` domain objects), and the `createdOn`/`dueOn`/`paidOn` timestamps.
-* **`State`**: Strict enum of the invoice lifecycle: `CREATE`, `OPEN`, `OVERDUE`, `CANCELED`, `PAID`, `DERECOGNIZED`, `NOT_APPLICABLE` (with a full transition map).
+* **`State`**: Strict enum of the invoice lifecycle: `CREATE`, `OPEN`, `OVERDUE`, `CANCELED`, `PAID`, `DERECOGNIZED`, `NOT_APPLICABLE` (with a full transition map). An invoice in a state this library does not know yet is reported as `CREATE`, so it never counts as paid, and a warning with the reported state is logged.
 * **`InvoiceSearchCriteria`**: Filter/sort/limit DTO for searches.
 * **`InvoiceService`**: The entry point consumers use — `find()`, `get()` and `search()`.
 * **`InvoiceGatewayInterface`**: Connects `InvoiceService` to the API. Pass it in when you create the service, then use the service for every call.
@@ -46,10 +46,33 @@ $criteria = new InvoiceSearchCriteria(
 $invoice = $invoiceService->search($spaceId, $criteria)->first();
 ```
 
+A plain `'field' => value` entry matches on equality, ignoring upper and lower case. For other comparisons, add a `SearchFilter`; every filter must match. For example, to leave out a canceled invoice:
+
+```php
+use Wallee\PluginCore\SharedKernel\SearchFilter;
+use Wallee\PluginCore\SharedKernel\SearchOperator;
+
+$criteria = new InvoiceSearchCriteria(
+    limit: 1,
+    filters: [
+        'completion.lineItemVersion.transaction.id' => $transactionId,
+        new SearchFilter('state', SearchOperator::NOT_EQUALS, 'CANCELED'),
+    ],
+);
+```
+
+The operators, and how dates are compared, are listed under [Searching Transactions](../2-Checkout-Flow/Checkout.md#searching-transactions).
+
 ## Example
 
 See [fetch_invoice.php](../examples/3-Post-Payment/fetch_invoice.php) for a working CLI script that locates the invoice of a transaction, prints its state and amounts, and iterates the invoiced line items.
 
 ## Used by Refunds
 
-Invoices are the source of truth behind `RefundService::getRefundableLineItems()` — it resolves the invoiced line items (via the latest successful refund's reduced state, or this invoice's line items when no refund exists yet) so callers never have to reason about invoices directly. See the **[Refund documentation](Refund.md)** for the full partial-refund calculation, including why `LineItem::$unitPriceIncludingTax` must be used instead of dividing.
+`RefundService` checks refunds against what is left on the transaction, and `getRefundableLineItems()` returns it, so callers never have to reason about invoices directly. What is left is the first of:
+
+1. the line items after the latest refund that has not failed (pending ones included);
+2. the line items of the transaction's invoice that is not canceled, which after a partial capture holds only what was captured;
+3. the transaction's line items.
+
+`RefundService` therefore needs an `InvoiceService`. See the **[Refund documentation](Refund.md)** for how a partial refund is valued.

@@ -77,7 +77,7 @@ To enable it, give `SdkProvider` a cache when you construct it:
 $sdkProvider = new SdkProvider($settings, cache: $cache);
 ```
 
-`$cache` must implement `Wallee\PluginCore\SharedKernel\CacheInterface`. That interface mirrors PSR-16 (`Psr\SimpleCache\CacheInterface`) exactly — if your application already has `psr/simple-cache` installed, PluginCore's interface extends it directly, so any PSR-16 cache (Redis, APCu, a framework's cache pool, ...) satisfies it without an adapter. If it isn't installed, PluginCore defines the same eight methods itself, so implementing one small class is enough — see [`SimpleCache.php`](../examples/Common/SimpleCache.php) for a minimal, file-based one.
+`$cache` must implement `Wallee\PluginCore\SharedKernel\CacheInterface`. That interface mirrors PSR-16 (`Psr\SimpleCache\CacheInterface`) exactly — if your application already has `psr/simple-cache` installed, PluginCore's interface extends it, so your PSR-16 cache (Redis, APCu, a framework's cache pool, ...) only needs a class that declares PluginCore's interface, e.g. `final class PluginCache extends YourPsr16Cache implements CacheInterface {}`, or a small class that forwards each call to it. If it isn't installed, PluginCore defines the same eight methods itself, so implementing one small class is enough — see [`SimpleCache.php`](../examples/Common/SimpleCache.php) for a minimal, file-based one.
 
 Once a cache is configured, control it dynamically on `GlobalDataService` — not through parameters on the read methods themselves, since TTL and force-refresh describe how a call is served, not what a label descriptor is:
 

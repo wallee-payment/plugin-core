@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Transaction;
 
+use Wallee\PluginCore\LineItem\Exception\LineItemConsistencyException;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
 use Wallee\PluginCore\Localization\LocalizedString;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
@@ -122,32 +123,25 @@ class TransactionService
      */
     public function createTransaction(TransactionContext $context): Transaction
     {
+        return $this->create($context, prepare: true);
+    }
+
+    /**
+     * Creates a new transaction, preparing the context first unless the caller already did.
+     *
+     * @throws TransactionException If preparation or creation fails.
+     */
+    private function create(TransactionContext $context, bool $prepare): Transaction
+    {
         try {
             $this->logger->debug("Creating new transaction.", [
                 'merchantReference' => $context->merchantReference,
                 'spaceId' => $context->spaceId,
             ]);
 
-            // Negative Total Sanitization
-            // If the overall total is negative (common with aggressive discounts), we normalize it to zero
-            // and adjust line items to satisfy the SDK's non-negative requirement.
-            if (isset($context->expectedGrandTotal) && $context->expectedGrandTotal < -0.00000001) {
-                $context->lineItems = $this->consistencyService->sanitizeNegativeLineItems($context->lineItems->all());
-                $context->expectedGrandTotal = 0.0;
+            if ($prepare) {
+                $this->prepareContext($context);
             }
-
-            // Consistency Enforcement
-            // Many payment gateways require that the sum of line items exactly matches the grand total.
-            // We use the consistency service to handle potential rounding discrepancies.
-            $context->lineItems = $this->consistencyService->ensureConsistency(
-                $context->lineItems->all(),
-                $context->expectedGrandTotal,
-                $context->currencyCode,
-                $context->spaceId,
-                $context->transactionId,
-            );
-
-            $this->validateContext($context);
 
             $result = $this->gateway->create($context);
 
@@ -335,10 +329,15 @@ class TransactionService
      * Only if the transaction is no longer PENDING, cannot be found, or the update
      * fails for any other reason does it fall back to creating a fresh one.
      *
+     * Creates and updates prepare the context the same way: a negative total is capped
+     * at zero and a rounding difference is balanced with an adjustment line item. A
+     * context that fails this (a difference above the threshold) throws and is never
+     * sent, neither as an update nor as a fallback creation.
+     *
      * @param TransactionContext $context The desired transaction state.
      * @param TransactionPersistenceInterface $persistenceStrategy Logic for saving the resulting ID.
      * @return Transaction The resulting active transaction.
-     * @throws TransactionException If both update and fallback creation fail.
+     * @throws TransactionException If the context cannot be prepared, or both update and fallback creation fail.
      */
     public function upsert(TransactionContext $context, TransactionPersistenceInterface $persistenceStrategy): Transaction
     {
@@ -347,6 +346,27 @@ class TransactionService
         if ($context->transactionId === null) {
             $result = $this->createTransaction($context);
         } else {
+            // Prepared once, before any update attempt: retries and the fallback below send
+            // the same prepared context. A context that cannot be prepared is the caller's
+            // error, so it is reported as such instead of falling back to a new transaction.
+            try {
+                $this->prepareContext($context);
+            } catch (\Throwable $e) {
+                $this->logger->error("Transaction update rejected: invalid transaction context.", [
+                    'transactionId' => $context->transactionId,
+                    'spaceId' => $context->spaceId,
+                    'exception' => $e,
+                ]);
+                if ($e instanceof TransactionException) {
+                    throw $e;
+                }
+                throw new TransactionException(
+                    "Unable to update transaction {$context->transactionId} in space {$context->spaceId}: " . $e->getMessage(),
+                    new LocalizedString("Unable to update transaction."),
+                    $e,
+                );
+            }
+
             try {
                 $result = $this->updatePendingTransaction($context);
             } catch (\Throwable $e) {
@@ -361,7 +381,7 @@ class TransactionService
                     'reason' => $e->getMessage(),
                 ]);
                 $context->transactionId = null;
-                $result = $this->createTransaction($context);
+                $result = $this->create($context, prepare: false);
             }
         }
 
@@ -394,6 +414,7 @@ class TransactionService
      * Updates the existing PENDING transaction, retrying updates that conflict with another request.
      *
      * Each attempt re-reads the transaction so the update carries its current version.
+     * The context must already be prepared (see prepareContext()); every attempt sends it as is.
      *
      * @param TransactionContext $context The desired transaction state.
      * @return Transaction The updated transaction, or the original if the conflict persisted.
@@ -402,12 +423,6 @@ class TransactionService
      */
     private function updatePendingTransaction(TransactionContext $context): Transaction
     {
-        // The sanitised context is the same on every attempt, so it is prepared once.
-        if (isset($context->expectedGrandTotal) && $context->expectedGrandTotal < -0.00000001) {
-            $context->lineItems = $this->consistencyService->sanitizeNegativeLineItems($context->lineItems->all());
-            $context->expectedGrandTotal = 0.0;
-        }
-
         $existingTransaction = null;
 
         try {
@@ -482,6 +497,40 @@ class TransactionService
     protected function pause(int $delayMs): void
     {
         usleep($delayMs * 1000);
+    }
+
+    /**
+     * Prepares the context for creating or updating a transaction: caps a negative total at
+     * zero, balances line items that are off the expected total by a rounding difference,
+     * and validates the result.
+     *
+     * Runs once per create or update: update retries and the upsert fallback reuse its result.
+     *
+     * @throws LineItemConsistencyException If the line items are too far off the expected total.
+     * @throws TransactionException If validation fails.
+     */
+    private function prepareContext(TransactionContext $context): void
+    {
+        // Negative Total Sanitization
+        // If the overall total is negative (common with aggressive discounts), we normalize it to zero
+        // and adjust line items to satisfy the SDK's non-negative requirement.
+        if (isset($context->expectedGrandTotal) && $context->expectedGrandTotal < -0.00000001) {
+            $context->lineItems = $this->consistencyService->sanitizeNegativeLineItems($context->lineItems->all());
+            $context->expectedGrandTotal = 0.0;
+        }
+
+        // Consistency Enforcement
+        // Many payment gateways require that the sum of line items exactly matches the grand total.
+        // We use the consistency service to handle potential rounding discrepancies.
+        $context->lineItems = $this->consistencyService->ensureConsistency(
+            $context->lineItems->all(),
+            $context->expectedGrandTotal,
+            $context->currencyCode,
+            $context->spaceId,
+            $context->transactionId,
+        );
+
+        $this->validateContext($context);
     }
 
     /**

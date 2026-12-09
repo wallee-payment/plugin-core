@@ -32,6 +32,7 @@ trait TransactionMapperTrait
     use DateTimeMapperTrait;
     use FailureReasonMapperTrait;
     use LineItemMapperTrait;
+    use StateMapperTrait;
     use TokenMapperTrait;
 
     /**
@@ -85,20 +86,19 @@ trait TransactionMapperTrait
         $domain->spaceId = $sdkTransaction->getLinkedSpaceId();
         $domain->version = $sdkTransaction->getVersion();
 
-        $domain->state = match ((string) $sdkTransaction->getState()) {
-            'PENDING' => StateEnum::PENDING,
-            'CONFIRMED' => StateEnum::CONFIRMED,
-            'PROCESSING' => StateEnum::PROCESSING,
-            'FAILED' => StateEnum::FAILED,
-            'AUTHORIZED' => StateEnum::AUTHORIZED,
-            'VOIDED' => StateEnum::VOIDED,
-            'COMPLETED' => StateEnum::COMPLETED,
-            'FULFILL' => StateEnum::FULFILL,
-            'DECLINE' => StateEnum::DECLINE,
-            default => StateEnum::PENDING,
-        };
+        // Unknown: PENDING, neither paid nor final, so nothing ships or settles on it.
+        $domain->state = $this->mapApiState(
+            StateEnum::class,
+            $sdkTransaction->getState(),
+            StateEnum::PENDING,
+            'transaction',
+            ['transactionId' => $sdkTransaction->getId(), 'spaceId' => $sdkTransaction->getLinkedSpaceId()],
+        );
 
         $domain->merchantReference = $sdkTransaction->getMerchantReference();
+        foreach ($sdkTransaction->getMetaData() ?? [] as $key => $value) {
+            $domain->metaData[(string) $key] = (string) $value;
+        }
         $domain->customerId = $sdkTransaction->getCustomerId();
         $domain->currency = $sdkTransaction->getCurrency();
 

@@ -12,13 +12,16 @@ use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\WebhookManagementGateway;
 use Wallee\PluginCore\Webhook\Enum\WebhookListener as WebhookListenerEnum;
 use Wallee\PluginCore\Webhook\WebhookListener;
+use Wallee\PluginCore\Webhook\State;
 use Wallee\PluginCore\Webhook\WebhookUrl;
 use Wallee\Sdk\Model\CreationEntityState as SdkCreationEntityState;
 use Wallee\Sdk\Model\WebhookListener as SdkWebhookListener;
 use Wallee\Sdk\Model\WebhookListenerCreate as SdkWebhookListenerCreate;
+use Wallee\Sdk\Model\WebhookListenerSearchResponse as SdkWebhookListenerSearchResponse;
 use Wallee\Sdk\Model\WebhookListenerUpdate as SdkWebhookListenerUpdate;
 use Wallee\Sdk\Model\WebhookUrl as SdkWebhookUrl;
 use Wallee\Sdk\Model\WebhookUrlCreate as SdkWebhookUrlCreate;
+use Wallee\Sdk\Model\WebhookURLSearchResponse as SdkWebhookUrlSearchResponse;
 use Wallee\Sdk\Model\WebhookUrlUpdate as SdkWebhookUrlUpdate;
 use Wallee\Sdk\Service\WebhookListenersService as SdkWebhookListenersService;
 use Wallee\Sdk\Service\WebhookURLsService as SdkWebhookURLsService;
@@ -30,6 +33,12 @@ class WebhookManagementGatewayTest extends TestCase
     private MockObject|LoggerInterface $logger;
     private MockObject|SdkWebhookURLsService $urlService;
     private MockObject|SdkWebhookListenersService $listenerService;
+
+    /** @var list<int> The offset of every page served by servePages(). */
+    private array $servedOffsets = [];
+
+    /** @var list<string> The query of every page served by servePages(). */
+    private array $servedQueries = [];
 
     protected function setUp(): void
     {
@@ -75,6 +84,7 @@ class WebhookManagementGatewayTest extends TestCase
         $this->assertSame(100, $result->id);
         $this->assertSame($name, $result->name);
         $this->assertSame($url, $result->url);
+        $this->assertSame(State::ACTIVE, $result->state);
     }
 
     public function testCreateListener(): void
@@ -212,13 +222,32 @@ class WebhookManagementGatewayTest extends TestCase
         // V2: getWebhooksListenersSearch with query "url.id:$urlId"
         $this->listenerService->expects($this->once())
             ->method('getWebhooksListenersSearch')
-            ->with($spaceId, null, 100, null, null, "url.id:$urlId")
-            ->willReturn([$listener]);
+            ->with($spaceId, null, 100, 0, 'id', "url.id:$urlId")
+            ->willReturn($this->listenerPage([$listener], false));
 
         $results = $this->gateway->getWebhookListeners($spaceId, $urlId, );
 
         $this->assertCount(1, $results, );
         $this->assertEquals(200, $results->first()->id, ); // Access property directly on DTO
+    }
+
+    public function testGetWebhookListenersMapsThePayloadSignatureFlag(): void
+    {
+        $signed = new SdkWebhookListener();
+        $signed->setId(200);
+        $signed->setName('Signed');
+        $signed->setEnablePayloadSignatureAndState(true);
+
+        $unsigned = new SdkWebhookListener();
+        $unsigned->setId(201);
+        $unsigned->setName('Unsigned');
+
+        $this->listenerService->method('getWebhooksListenersSearch')->willReturn($this->listenerPage([$signed, $unsigned], false));
+
+        [$first, $second] = $this->gateway->getWebhookListeners(1, 100)->all();
+
+        $this->assertTrue($first->payloadSignatureEnabled);
+        $this->assertFalse($second->payloadSignatureEnabled);
     }
 
     public function testAnSdkFailureIsLoggedAndWrappedInTheDomainException(): void
@@ -251,5 +280,180 @@ class WebhookManagementGatewayTest extends TestCase
             // Identifying context survives into the centralized message.
             $this->assertStringContainsString('listenerId=200', $e->getMessage());
         }
+    }
+
+    public function testGetWebhookListenersLeavesOutDeletedListeners(): void
+    {
+        $this->listenerService->method('getWebhooksListenersSearch')->willReturnCallback($this->servePages(
+            $this->listenerPage(...),
+            [
+                $this->sdkListener(1, SdkCreationEntityState::ACTIVE),
+                $this->sdkListener(2, SdkCreationEntityState::DELETED),
+                $this->sdkListener(3, SdkCreationEntityState::DELETING),
+                $this->sdkListener(4, SdkCreationEntityState::INACTIVE),
+            ],
+        ));
+
+        $ids = array_map(static fn (WebhookListener $listener): int => $listener->id, $this->gateway->getWebhookListeners(1, 100)->all());
+
+        $this->assertSame([1, 4], $ids);
+    }
+
+    public function testGetWebhookListenersReadsEveryPageForOneUrl(): void
+    {
+        $listeners = array_map(fn (int $id): SdkWebhookListener => $this->sdkListener($id), range(1, 250));
+        $this->listenerService->expects($this->exactly(3))->method('getWebhooksListenersSearch')
+            ->willReturnCallback($this->servePages($this->listenerPage(...), $listeners));
+
+        $result = $this->gateway->getWebhookListeners(1, 100);
+
+        $this->assertCount(250, $result);
+        $this->assertSame(250, $result->all()[249]->id);
+        $this->assertSame(['url.id:100'], array_values(array_unique($this->servedQueries)));
+    }
+
+    public function testGetWebhookUrlsFindsAUrlBeyondTheFirstPage(): void
+    {
+        $urls = array_map(fn (int $id): SdkWebhookUrl => $this->sdkUrl($id, "https://shop.test/old-$id"), range(1, 342));
+        $urls[] = $this->sdkUrl(343, 'https://shop.test/webhook');
+        $this->urlService->expects($this->exactly(4))->method('getWebhooksUrlsSearch')
+            ->willReturnCallback($this->servePages($this->urlPage(...), $urls));
+
+        $found = array_values(array_filter(
+            $this->gateway->getWebhookUrls(1)->all(),
+            static fn (WebhookUrl $url): bool => $url->url === 'https://shop.test/webhook',
+        ));
+
+        $this->assertSame([0, 100, 200, 300], $this->servedOffsets);
+        $this->assertCount(1, $found);
+        $this->assertSame(343, $found[0]->id);
+        $this->assertSame(['state:ACTIVE'], array_values(array_unique($this->servedQueries)));
+    }
+
+    public function testGetWebhookUrlsMapsTheState(): void
+    {
+        $this->urlService->method('getWebhooksUrlsSearch')->willReturnCallback($this->servePages(
+            $this->urlPage(...),
+            [$this->sdkUrl(1, 'https://a.test', SdkCreationEntityState::INACTIVE)],
+        ));
+
+        $this->assertSame(State::INACTIVE, $this->gateway->getWebhookUrls(1, 'INACTIVE')->first()?->state);
+    }
+
+    public function testGetWebhookUrlsReturnsAnEmptyCollectionWhenThereAreNone(): void
+    {
+        $this->urlService->expects($this->once())->method('getWebhooksUrlsSearch')
+            ->willReturnCallback($this->servePages($this->urlPage(...), []));
+
+        $this->assertCount(0, $this->gateway->getWebhookUrls(1));
+    }
+
+    public function testGetWebhookUrlsStopsAtThePageCapInsteadOfReturningAPartialList(): void
+    {
+        $calls = 0;
+        $this->urlService->method('getWebhooksUrlsSearch')
+            ->willReturnCallback(function () use (&$calls): SdkWebhookUrlSearchResponse {
+                $calls++;
+
+                return $this->urlPage([$this->sdkUrl($calls, 'https://shop.test/' . $calls)], true);
+            });
+
+        try {
+            $this->gateway->getWebhookUrls(1);
+            $this->fail('A list that never ends must throw.');
+        } catch (WebhookManagementException $e) {
+            $this->assertStringContainsString('1000 pages', $e->getMessage());
+            $this->assertNull($e->getPrevious());
+        }
+        $this->assertSame(1000, $calls);
+    }
+
+    public function testGetWebhookUrlsWithoutAStateLeavesOutDeletedUrls(): void
+    {
+        $this->urlService->method('getWebhooksUrlsSearch')
+            ->willReturnCallback($this->servePages($this->urlPage(...), [$this->sdkUrl(1, 'https://a.test')]));
+
+        $this->gateway->getWebhookUrls(1, null);
+
+        $this->assertSame(['state:CREATE OR state:ACTIVE OR state:INACTIVE'], $this->servedQueries);
+    }
+
+    public function testGetWebhookUrlsWrapsAnApiFailure(): void
+    {
+        $failure = new \Exception('Service unavailable');
+        $this->urlService->method('getWebhooksUrlsSearch')->willThrowException($failure);
+
+        try {
+            $this->gateway->getWebhookUrls(1);
+            $this->fail('An API failure must throw.');
+        } catch (WebhookManagementException $e) {
+            $this->assertSame($failure, $e->getPrevious());
+        }
+    }
+
+    public function testListListenersReadsEveryPageAndLeavesOutDeletedListeners(): void
+    {
+        $listeners = array_map(fn (int $id): SdkWebhookListener => $this->sdkListener($id), range(1, 101));
+        $this->listenerService->expects($this->exactly(2))->method('getWebhooksListenersSearch')
+            ->willReturnCallback($this->servePages($this->listenerPage(...), $listeners));
+
+        $this->assertCount(101, $this->gateway->listListeners(1));
+        $this->assertSame(['state:CREATE OR state:ACTIVE OR state:INACTIVE'], array_values(array_unique($this->servedQueries)));
+    }
+
+    /**
+     * @param list<SdkWebhookListener> $data
+     */
+    private function listenerPage(array $data, bool $hasMore): SdkWebhookListenerSearchResponse
+    {
+        return new SdkWebhookListenerSearchResponse(['data' => $data, 'has_more' => $hasMore]);
+    }
+
+    /**
+     * Answers a search the way the API does: at most $limit records from $offset on, with
+     * has_more telling whether any follow. Records the query and offset of every call.
+     *
+     * @param callable(list<mixed>, bool): object $page Builds the response.
+     * @param list<mixed> $records Every record the search matches.
+     */
+    private function servePages(callable $page, array $records): \Closure
+    {
+        return function (int $space, $expand, int $limit, int $offset, string $order, string $query) use ($page, $records): object {
+            $this->assertSame(100, $limit);
+            $this->assertSame('id', $order);
+            $this->servedQueries[] = $query;
+            $this->servedOffsets[] = $offset;
+
+            return $page(array_slice($records, $offset, $limit), $offset + $limit < count($records));
+        };
+    }
+
+    private function sdkListener(int $id, string $state = SdkCreationEntityState::ACTIVE): SdkWebhookListener
+    {
+        $listener = new SdkWebhookListener();
+        $listener->setId($id);
+        $listener->setName("Listener $id");
+        $listener->setState($state);
+
+        return $listener;
+    }
+
+    private function sdkUrl(int $id, string $url, string $state = SdkCreationEntityState::ACTIVE): SdkWebhookUrl
+    {
+        $sdkUrl = new SdkWebhookUrl();
+        $sdkUrl->setId($id);
+        $sdkUrl->setName("URL $id");
+        $sdkUrl->setUrl($url);
+        $sdkUrl->setState($state);
+
+        return $sdkUrl;
+    }
+
+    /**
+     * @param list<SdkWebhookUrl> $data
+     */
+    private function urlPage(array $data, bool $hasMore): SdkWebhookUrlSearchResponse
+    {
+        return new SdkWebhookUrlSearchResponse(['data' => $data, 'has_more' => $hasMore]);
     }
 }

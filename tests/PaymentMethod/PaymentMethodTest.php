@@ -82,6 +82,26 @@ class PaymentMethodTest extends TestCase
     }
 
     /**
+     * The payment method never changes for a configuration, so it stays out of the
+     * signature: signatures stored before it existed must still match.
+     */
+    public function testSignatureIgnoresThePaymentMethodId(): void
+    {
+        $title = new LocalizedString(['en-US' => 'Credit Card']);
+        $description = new LocalizedString(['en-US' => 'Pay with CC']);
+        $without = new PaymentMethod(85, 1, State::ACTIVE, $title, $description, 10, 'https://example.com/cc.png');
+        $with = new PaymentMethod(85, 1, State::ACTIVE, $title, $description, 10, 'https://example.com/cc.png', 1460);
+
+        $this->assertSame(1460, $with->paymentMethodId);
+        $this->assertNull($without->paymentMethodId);
+        $this->assertSame($without->getSignature(), $with->getSignature());
+        $this->assertSame(
+            \md5(\serialize([State::ACTIVE, $title->jsonSerialize(), $description->jsonSerialize(), 10, 'https://example.com/cc.png'])),
+            $with->getSignature(),
+        );
+    }
+
+    /**
      * A null imageUrl must produce an empty string without triggering PHP 8.2 deprecation warnings.
      */
     public function testHandlesNullUrl(): void

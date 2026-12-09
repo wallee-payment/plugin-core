@@ -51,6 +51,51 @@ class TransactionContextTest extends TestCase
         $this->assertSame([], $context->allowedPaymentMethodConfigurations);
     }
 
+    public function testFromTransactionCarriesCustomerIdOver(): void
+    {
+        $transaction = new Transaction();
+        $transaction->spaceId = 123;
+        $transaction->billingAddress = new Address();
+        $transaction->customerId = 'CUST-001';
+
+        $context = TransactionContext::fromTransaction($transaction);
+
+        $this->assertSame('CUST-001', $context->customerId);
+    }
+
+    /**
+     * A guest transaction stays without a customer: neither the billing email
+     * nor a shared 'guest' placeholder stands in for the missing customer ID.
+     */
+    public function testFromTransactionKeepsMissingCustomerIdNull(): void
+    {
+        $transaction = new Transaction();
+        $transaction->spaceId = 123;
+        $transaction->billingAddress = new Address();
+        $transaction->billingPersonalDetails = new PersonalDetails(emailAddress: 'guest@example.com');
+
+        $context = TransactionContext::fromTransaction($transaction);
+
+        $this->assertNull($context->customerId);
+    }
+
+    /**
+     * A recurring transaction belongs to the same order, so it keeps the meta data
+     * the shop stored on the original.
+     */
+    public function testFromTransactionCopiesMetaData(): void
+    {
+        $transaction = new Transaction();
+        $transaction->spaceId = 123;
+        $transaction->billingAddress = new Address();
+        $transaction->shippingAddress = new Address();
+        $transaction->metaData = ['shopPaymentMethodId' => '6001'];
+
+        $context = TransactionContext::fromTransaction($transaction);
+
+        $this->assertSame(['shopPaymentMethodId' => '6001'], $context->metaData);
+    }
+
     public function testNewFieldsCanBeSet(): void
     {
         $context = new TransactionContext();

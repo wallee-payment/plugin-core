@@ -14,7 +14,7 @@ class WebhookUrl
         public readonly int $id,
         public readonly string $name,
         public readonly string $url,
-        public readonly int $state,
+        public readonly State $state,
     ) {
     }
 }

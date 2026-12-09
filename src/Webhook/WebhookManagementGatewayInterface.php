@@ -72,7 +72,8 @@ interface WebhookManagementGatewayInterface
     ): void;
 
     /**
-     * Gets all webhook listeners for a space, filtered by URL.
+     * Gets every webhook listener attached to a URL, reading as many pages as the API needs.
+     * Listeners that are deleted or being deleted are left out.
      *
      * @param int $spaceId
      * @param int $urlId
@@ -84,12 +85,11 @@ interface WebhookManagementGatewayInterface
     ): WebhookListenerCollection;
 
     /**
-     * Gets webhook URLs for a space, optionally filtered by state.
-     * When $state is provided, filtering is done server-side via the API search query.
-     * Pass null to receive URLs in any state.
+     * Gets every webhook URL of a space in the given state, reading as many pages as the API needs.
      *
      * @param int         $spaceId
-     * @param string|null $state   One of CreationEntityState::* constants, or null for all.
+     * @param string|null $state   One of the State values; null for every URL that is not deleted or
+     *                             being deleted. Pass 'DELETED' to read deleted URLs.
      * @return WebhookUrlCollection
      */
     public function getWebhookUrls(
@@ -98,7 +98,8 @@ interface WebhookManagementGatewayInterface
     ): WebhookUrlCollection;
 
     /**
-     * Lists webhook listeners in the Wallee Portal.
+     * Lists every webhook listener of a space, reading as many pages as the API needs. Listeners
+     * that are deleted or being deleted are left out.
      *
      * @param int $spaceId
      * @return WebhookListenerCollection

@@ -5,15 +5,18 @@ namespace MyPlugin\ExampleRefundImplementation;
 /**
  * Quantity-Based Partial Refund Example (Stock Return)
  *
- * This script demonstrates the SAFE way to calculate a partial refund for a
- * line item when returning physical units of stock (quantity > 0), without
- * introducing floating-point rounding errors that the gateway API will reject.
+ * This script demonstrates a partial refund for a line item when returning
+ * physical units of stock (quantity > 0).
  *
  * The short version:
- * - Source line items from the refundable state (Invoice-backed), not the
- *   original Transaction cart.
- * - Use LineItem::$unitPriceIncludingTax for the per-unit price.
- * - NEVER derive the unit price via $item->amountIncludingTax / $item->quantity.
+ * - Source line items from the refundable state, not the original Transaction cart.
+ * - Leave the amount out: it is computed from the line items, and the refund
+ *   reports the amount refunded (first refund below).
+ * - Or pass the amount: it must then match RefundCalculator's result to the cent
+ *   (second refund below, which returns one more unit).
+ * - To show the amount beforehand, use RefundCalculator::calculateReduction() with
+ *   the transaction's currency: a returned unit is worth its share of the line's
+ *   current total (2 of 3 units of a 10.00 line are worth 6.67).
  *
  * NOTE: For flat price-reduction adjustments (money-only refunds without returning items to stock),
  * see refund_lifecycle_and_amount.php.
@@ -33,15 +36,20 @@ error_reporting(E_ALL & ~E_DEPRECATED);
 require_once __DIR__ . '/../Common/bootstrap.php';
 
 use Wallee\PluginCore\Examples\Common\TransactionIdLoader;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyRoundingService;
+use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
 use Wallee\PluginCore\Refund\Exception\InvalidRefundException;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItem;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItemCollection;
+use Wallee\PluginCore\Refund\RefundCalculator;
 use Wallee\PluginCore\Refund\RefundContext;
 use Wallee\PluginCore\Refund\RefundService;
 use Wallee\PluginCore\Refund\Type as TypeEnum;
+use Wallee\PluginCore\Sdk\WebServiceAPIV2\InvoiceGateway;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\RefundGateway;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\TransactionGateway;
+use Wallee\PluginCore\Transaction\Invoice\InvoiceService;
 use Wallee\PluginCore\Transaction\TransactionService;
 
 // 📖 Concept documentation: See docs/3-Post-Payment/Refund.md
@@ -68,7 +76,8 @@ $transactionGateway = new TransactionGateway($sdkProvider, $logger, $settings);
 $refundGateway = new RefundGateway($sdkProvider, $logger);
 $consistency = new LineItemConsistencyService($settings, $logger);
 $transactionService = new TransactionService($transactionGateway, $consistency, $logger);
-$refundService = new RefundService($refundGateway, $transactionService, $logger);
+$invoiceService = new InvoiceService(new InvoiceGateway($sdkProvider, $logger), $logger);
+$refundService = new RefundService($refundGateway, $transactionService, $invoiceService, $logger);
 
 // ==================================================================================
 // Get the TRUE, captured line items — not the original Transaction cart.
@@ -76,19 +85,16 @@ $refundService = new RefundService($refundGateway, $transactionService, $logger)
 //
 // A Transaction only describes the checkout *promise*. If the order was
 // partially captured, the original cart no longer reflects what can actually
-// be refunded. RefundService::getRefundableLineItems() resolves the correct
-// state for you: it reads the latest SUCCESSFUL refund's post-refund cart
-// state (backed by the Invoice), or falls back to the original cart if
-// nothing has been refunded yet.
+// be refunded. RefundService::getRefundableLineItems() resolves what is left
+// for you: the line items after the latest refund that has not failed
+// (pending ones included), otherwise those of the Invoice, otherwise the
+// original cart. createRefund() checks the refund against the same line items.
 //
-// ALTERNATIVE: you can fetch the Invoice directly instead, if you need more
-// than just the refundable line items (e.g. its state or paidOn date):
+// If you need more than the refundable line items (e.g. the invoice's state
+// or paidOn date), fetch the Invoice directly:
 //
-//   use Wallee\PluginCore\Sdk\WebServiceAPIV2\InvoiceGateway;
 //   use Wallee\PluginCore\Transaction\Invoice\InvoiceSearchCriteria;
-//   use Wallee\PluginCore\Transaction\Invoice\InvoiceService;
 //
-//   $invoiceService = new InvoiceService(new InvoiceGateway($sdkProvider, $logger), $logger);
 //   $criteria = new InvoiceSearchCriteria(
 //       limit: 1,
 //       filters: ['completion.lineItemVersion.transaction.id' => $transactionId],
@@ -115,9 +121,25 @@ if ($refundable->isEmpty()) {
     exit("Nothing left to refund on this transaction.\n");
 }
 
+// Discount lines are returned too: a refund of every product must include them,
+// or it would leave the discount behind as a negative total and be rejected.
 foreach ($refundable as $item) {
-    echo " > {$item->name} (sku: {$item->sku}, qty: {$item->quantity}, unit price: {$item->unitPriceIncludingTax})\n";
+    $label = $item->type === LineItem::TYPE_DISCOUNT ? ' [discount]' : '';
+    echo " > {$item->name}{$label} (sku: {$item->sku}, qty: {$item->quantity}, unit price: {$item->unitPriceIncludingTax})\n";
 }
+
+// A full line-item refund returns every line left, discount lines included.
+// It is only shown here; this script goes on with a partial return.
+$currencyCode = $transactionService->getTransaction($spaceId, $transactionId)->currency ?? 'EUR';
+$fullRefundLines = [];
+$fullRefundAmount = 0.0;
+foreach ($refundable as $item) {
+    $line = new RefundLineItem(uniqueId: $item->uniqueId, returnedQuantity: $item->quantity, unitPriceReduction: 0.0);
+    $fullRefundLines[] = $line;
+    $fullRefundAmount += RefundCalculator::calculateReduction($item, $line, $currencyCode);
+}
+echo "A full refund would return " . count($fullRefundLines) . " line(s) for "
+    . CurrencyRoundingService::format($fullRefundAmount, $currencyCode) . ", discounts included.\n";
 
 // ==================================================================================
 // Select a line item with quantity > 1.
@@ -128,7 +150,7 @@ echo "\n--- Selecting a target line item (quantity > 1) ---\n";
 
 $targetItem = null;
 foreach ($refundable as $item) {
-    if ($item->quantity > 1) {
+    if ($item->type !== LineItem::TYPE_DISCOUNT && $item->quantity > 1) {
         $targetItem = $item;
         break;
     }
@@ -159,23 +181,22 @@ echo "Returning {$returnedQuantity} unit(s), keeping {$remainingQuantity} unit(s
 $unitPriceReduction = 0.0;
 
 // ==================================================================================
-// Calculate the total refund amount using unitPriceIncludingTax.
+// Calculate the total refund amount with RefundCalculator.
 // ==================================================================================
-//
-// ****************************************************************************
-// * IMPORTANT: Always multiply by $unitPriceIncludingTax. NEVER derive the    *
-// * per-unit price via division ($item->amountIncludingTax / $item->quantity)*
-// * — floating-point division (e.g. 29.99 / 3 = 9.996666...) introduces      *
-// * rounding errors that cause the gateway API to reject the refund because  *
-// * the reduction amounts don't reconcile exactly with the total.           *
-// ****************************************************************************
-//
-//   Total Reduction = (Quantity Returned * Unit Price) + (Remaining Quantity * Unit Price Reduction)
-//   Total Reduction = ($returnedQuantity * $targetItem->unitPriceIncludingTax) + ($remainingQuantity * $unitPriceReduction)
-$totalRefundAmount = ($returnedQuantity * $targetItem->unitPriceIncludingTax) + ($remainingQuantity * $unitPriceReduction);
+// A returned unit is worth its share of the line's current total, rounded to the
+// currency, and the unit price reduction applies to each unit kept. The refund
+// below leaves the amount out, so it is computed from the line item; this is
+// only to show the customer the amount before refunding, e.g. on a confirmation
+// screen. Let RefundCalculator do the math, with the transaction's currency.
+$refundLineItem = new RefundLineItem(
+    uniqueId: $targetItem->uniqueId,
+    returnedQuantity: $returnedQuantity,
+    unitPriceReduction: $unitPriceReduction,
+);
+$totalRefundAmount = RefundCalculator::calculateReduction($targetItem, $refundLineItem, $currencyCode);
 
-echo "\n--- Calculated Reduction ---\n";
-echo "{$returnedQuantity} x {$targetItem->unitPriceIncludingTax} = {$totalRefundAmount}\n";
+echo "\n--- Amount to Be Refunded ---\n";
+echo "{$returnedQuantity} of {$targetItem->quantity} units of a {$targetItem->amountIncludingTax} line = {$totalRefundAmount} {$currencyCode}\n";
 
 // ==================================================================================
 // Build the RefundContext and execute it via RefundService::createRefund().
@@ -186,30 +207,71 @@ echo "{$returnedQuantity} x {$targetItem->unitPriceIncludingTax} = {$totalRefund
 //
 // We call RefundService::createRefund() here — NOT RefundGateway::refund()
 // directly — because the Service layer runs business-rule validation before
-// the request ever reaches the API: it checks the requested amount against
-// the transaction's remaining authorized amount, and cross-checks that the
-// sum of the line item reductions reconciles with the total refund amount.
+// the request ever reaches the API: it checks the line item reductions, and
+// their sum, against what is left on the transaction.
 // Calling the gateway directly would skip these checks and let an
 // inconsistent request reach the API unvalidated.
 echo "\n--- Executing the Refund ---\n";
 
 $context = new RefundContext(
     transactionId: $transactionId,
-    amount: $totalRefundAmount,
+    amount: null, // Computed from the line items; the refund reports it.
     merchantReference: 'gold-standard-partial-refund',
     type: TypeEnum::MERCHANT_INITIATED_ONLINE,
-    lineItems: new RefundLineItemCollection(
-        new RefundLineItem(
-            uniqueId: $targetItem->uniqueId,
-            returnedQuantity: $returnedQuantity,
-            unitPriceReduction: $unitPriceReduction,
-        ),
-    ),
+    lineItems: new RefundLineItemCollection($refundLineItem),
 );
 
 try {
     $refund = $refundService->createRefund($spaceId, $context);
     echo "SUCCESS: Partial refund created. ID: {$refund->id}, State: {$refund->state->value}\n";
+    echo "Amount refunded: {$refund->amount} {$refund->currency} (shown beforehand: {$totalRefundAmount})\n";
+} catch (InvalidRefundException $e) {
+    exit("FAILED (validation): " . $e->getMessage() . "\n");
+} catch (\Exception $e) {
+    exit("FAILED: " . $e->getMessage() . "\n");
+}
+
+// ==================================================================================
+// The other option: pass the amount yourself.
+// ==================================================================================
+// Return one more unit of the same line, this time with the amount given. It must
+// match the sum of the line item reductions to the cent, so compute it with
+// RefundCalculator from the line as it is NOW: after the first refund the line is
+// re-priced, and the next unit is valued against what is left.
+echo "\n--- Executing a Second Refund, With the Amount Given ---\n";
+
+$lineLeft = null;
+foreach ($refundService->getRefundableLineItems($spaceId, $transactionId) as $item) {
+    if ($item->uniqueId === $targetItem->uniqueId) {
+        $lineLeft = $item;
+        break;
+    }
+}
+
+if ($lineLeft === null || $lineLeft->quantity < 1) {
+    exit("SKIPPED: No unit of {$targetItem->name} is left to return.\n");
+}
+
+$secondLineItem = new RefundLineItem(
+    uniqueId: $lineLeft->uniqueId,
+    returnedQuantity: 1.0,
+    unitPriceReduction: 0.0,
+);
+$secondAmount = RefundCalculator::calculateReduction($lineLeft, $secondLineItem, $currencyCode);
+echo "1 of {$lineLeft->quantity} units of a {$lineLeft->amountIncludingTax} line = {$secondAmount} {$currencyCode}\n";
+
+$secondContext = new RefundContext(
+    transactionId: $transactionId,
+    amount: $secondAmount, // Must match the line item reductions to the cent.
+    merchantReference: 'gold-standard-partial-refund-2',
+    type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+    lineItems: new RefundLineItemCollection($secondLineItem),
+);
+
+try {
+    $secondRefund = $refundService->createRefund($spaceId, $secondContext);
+    echo "SUCCESS: Partial refund created. ID: {$secondRefund->id}, State: {$secondRefund->state->value}\n";
+    echo "Amount refunded: {$secondRefund->amount} {$secondRefund->currency}\n";
 } catch (InvalidRefundException $e) {
     echo "FAILED (validation): " . $e->getMessage() . "\n";
 } catch (\Exception $e) {

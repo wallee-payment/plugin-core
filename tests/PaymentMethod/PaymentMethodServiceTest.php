@@ -26,6 +26,7 @@ class PaymentMethodServiceTest extends TestCase
         int $id,
         int $spaceId,
         string $name,
+        ?int $paymentMethodId = null,
     ): PaymentMethod {
         return new PaymentMethod(
             id: $id,
@@ -35,7 +36,76 @@ class PaymentMethodServiceTest extends TestCase
             description: new LocalizedString(null),
             sortOrder: 1,
             imageUrl: null,
+            paymentMethodId: $paymentMethodId,
         );
+    }
+
+    /**
+     * Two card configurations and one invoice configuration.
+     */
+    private function mixedMethods(int $spaceId): PaymentMethodCollection
+    {
+        return new PaymentMethodCollection(
+            $this->createPaymentMethod(id: 1, spaceId: $spaceId, name: 'Card (CH)', paymentMethodId: 1460),
+            $this->createPaymentMethod(id: 2, spaceId: $spaceId, name: 'Invoice', paymentMethodId: 1477),
+            $this->createPaymentMethod(id: 3, spaceId: $spaceId, name: 'Card (EU)', paymentMethodId: 1460),
+        );
+    }
+
+    public function testGetPaymentMethodsKeepsOnlyTheConfigurationsOfTheGivenPaymentMethod(): void
+    {
+        $gateway = $this->createMock(PaymentMethodGatewayInterface::class);
+        $gateway->expects($this->once())
+            ->method('fetchBySpaceId')
+            ->with(123, 'ACTIVE', ['de_DE'])
+            ->willReturn($this->mixedMethods(123));
+
+        $logger = $this->createMock(LoggerInterface::class);
+        $logger->expects($this->once())
+            ->method('info')
+            ->with(
+                $this->stringContains('Fetched payment methods.'),
+                $this->callback(function (array $context): bool {
+                    $this->assertSame(2, $context['count']);
+                    $this->assertSame(1460, $context['paymentMethodId']);
+
+                    return true;
+                }),
+            );
+
+        $service = new PaymentMethodService($gateway, $this->createMock(PaymentMethodRepositoryInterface::class), $logger);
+        $result = $service->getPaymentMethods(123, 'ACTIVE', ['de_DE'], 1460);
+
+        $this->assertSame([1, 3], array_map(static fn (PaymentMethod $method): int => $method->id, $result->all()));
+    }
+
+    public function testGetPaymentMethodsReturnsAnEmptyCollectionWhenNoConfigurationMatches(): void
+    {
+        $gateway = $this->createMock(PaymentMethodGatewayInterface::class);
+        $gateway->expects($this->once())->method('fetchBySpaceId')->willReturn($this->mixedMethods(123));
+
+        $service = new PaymentMethodService(
+            $gateway,
+            $this->createMock(PaymentMethodRepositoryInterface::class),
+            $this->createMock(LoggerInterface::class),
+        );
+
+        $this->assertTrue($service->getPaymentMethods(123, null, [], 9999)->isEmpty());
+    }
+
+    public function testGetPaymentMethodsWithoutAPaymentMethodReturnsEveryConfiguration(): void
+    {
+        $methods = $this->mixedMethods(123);
+        $gateway = $this->createMock(PaymentMethodGatewayInterface::class);
+        $gateway->expects($this->once())->method('fetchBySpaceId')->willReturn($methods);
+
+        $service = new PaymentMethodService(
+            $gateway,
+            $this->createMock(PaymentMethodRepositoryInterface::class),
+            $this->createMock(LoggerInterface::class),
+        );
+
+        $this->assertSame($methods, $service->getPaymentMethods(123));
     }
 
     /**
