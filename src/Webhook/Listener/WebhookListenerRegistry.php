@@ -84,6 +84,10 @@ class WebhookListenerRegistry
     /**
      * Marks a webhook entity to notify on every change instead of only on state transitions.
      *
+     * The listener registered for the entity's current state then also runs when the state
+     * stayed the same, and may run more than once for the same change. Use it for commands
+     * that can safely be repeated, such as synchronizing payment methods.
+     *
      * @param WebhookListenerEnum $name The webhook entity to configure.
      * @param bool $notifyEveryChange Whether the entity should notify on every change.
      */

@@ -30,7 +30,7 @@ $persistence = $common['persistence'];
 // Initialize required services.
 $gateway = new TransactionGateway($sdkProvider, $logger, $settings);
 $consistency = new LineItemConsistencyService($settings, $logger);
-$service = new TransactionService($gateway, $consistency, $logger);
+$service = new TransactionService($gateway, $consistency, $settings, $logger);
 $renderService = new IntegratedPaymentRenderService();
 
 // Retrieve the transaction ID from the persistence storage to resume the session.
@@ -56,6 +56,10 @@ try {
 
     $method = $paymentMethods->first();
     echo "Selected Payment Method: " . $method->title->getDefault() . " (ID: " . $method->id . ")\n";
+
+    // The rendered button starts the payment right away, so the transaction is confirmed before
+    // it is shown. A shop does this once its own order exists.
+    $service->confirmTransaction((int)$spaceId, $transactionId);
 
     $javascriptUrl = $service->getPaymentUrl((int)$spaceId, $transactionId)->value;
     // The rendered block registers the handler in window.__walleeHandlers[configId],

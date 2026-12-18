@@ -8,7 +8,7 @@ By the end of this chapter you can capture or void an authorization, refund all 
 
 ### Finalizing the Order
 
-- **[Completion](Completion.md)** — Finalizing an authorized transaction, by capturing the funds or voiding it, including line-item-level partial captures.
+- **[Completion](Completion.md)** — Finalizing an authorized transaction, by capturing the funds or voiding it, including changes to the order before the capture and line-item-level partial captures.
 - **[Invoice](Invoice.md)** — Read-only access to the invoice a capture produces, and why it lives under Completion rather than on its own.
 
 ### Reversals

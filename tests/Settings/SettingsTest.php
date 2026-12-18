@@ -97,4 +97,18 @@ class SettingsTest extends TestCase
 
         $this->assertSame(0, $this->settings->getLineItemConsistencyMaxMinorUnits());
     }
+
+    public function testPrivacyModeIsOffByDefault(): void
+    {
+        $this->providerMock->method('getPrivacyModeEnabled')->willReturn(null);
+
+        $this->assertFalse($this->settings->isPrivacyModeEnabled());
+    }
+
+    public function testPrivacyModeReturnsTheConfiguredValue(): void
+    {
+        $this->providerMock->method('getPrivacyModeEnabled')->willReturn(true);
+
+        $this->assertTrue($this->settings->isPrivacyModeEnabled());
+    }
 }

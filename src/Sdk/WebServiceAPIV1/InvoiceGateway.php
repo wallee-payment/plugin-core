@@ -10,6 +10,7 @@ use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Sdk\InvoiceMapperTrait;
 use Wallee\PluginCore\Sdk\SdkProvider;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 use Wallee\PluginCore\Transaction\Invoice\Exception\InvoiceException;
 use Wallee\PluginCore\Transaction\Invoice\Invoice;
 use Wallee\PluginCore\Transaction\Invoice\InvoiceCollection;
@@ -23,15 +24,13 @@ class InvoiceGateway implements InvoiceGatewayInterface
 {
     use DomainLoggerTrait;
     use InvoiceMapperTrait;
-
-    private SdkTransactionInvoiceService $transactionInvoiceService;
+    use RequestHeaderAwareTrait;
 
     public function __construct(
-        private readonly SdkProvider $sdkProvider,
+        private SdkProvider $sdkProvider,
         LoggerInterface $logger,
     ) {
         $this->initializeLogger($logger);
-        $this->transactionInvoiceService = $this->sdkProvider->getService(SdkTransactionInvoiceService::class);
     }
 
     public function find(int $spaceId, int $invoiceId): ?Invoice
@@ -42,7 +41,7 @@ class InvoiceGateway implements InvoiceGatewayInterface
         ]);
 
         try {
-            $sdkInvoice = $this->transactionInvoiceService->read($spaceId, $invoiceId);
+            $sdkInvoice = $this->sdkProvider->getService(SdkTransactionInvoiceService::class)->read($spaceId, $invoiceId);
 
             // The V1 API returns an empty model instead of a 404 for unknown IDs.
             if ($sdkInvoice->getId() === null) {
@@ -86,7 +85,7 @@ class InvoiceGateway implements InvoiceGatewayInterface
         ]);
 
         try {
-            $sdkInvoice = $this->transactionInvoiceService->read($spaceId, $invoiceId);
+            $sdkInvoice = $this->sdkProvider->getService(SdkTransactionInvoiceService::class)->read($spaceId, $invoiceId);
 
             // The V1 API returns an empty model instead of a 404 for unknown IDs.
             if ($sdkInvoice->getId() === null) {
@@ -127,7 +126,7 @@ class InvoiceGateway implements InvoiceGatewayInterface
         );
 
         try {
-            $results = $this->transactionInvoiceService->search($spaceId, $query);
+            $results = $this->sdkProvider->getService(SdkTransactionInvoiceService::class)->search($spaceId, $query);
             return new InvoiceCollection(...array_map([$this, 'mapToInvoice'], $results));
         } catch (\Throwable $e) {
             $this->logger->error('Gateway: Failed to search transaction invoices.', [

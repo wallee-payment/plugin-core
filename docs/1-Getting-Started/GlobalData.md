@@ -31,7 +31,7 @@ The entities live in a sub-namespace each, under `GlobalData\<SubDomain>`:
 
 Every entity is `readonly`, and every collection extends the same `AbstractCollection` used elsewhere in PluginCore (`count()`, `isEmpty()`, iteration, plus a `findById()`/`findByCurrencyCode()`-style lookup where it makes sense).
 
-`GlobalData\Currency` additionally holds **`CurrencyRoundingService`** — a static helper that needs no API call and no service wiring. It answers the same question as the `Currency` entity (how many decimals does this currency use?), which is why it sits alongside it. See [Currency-correct rounding](#currency-correct-rounding) below.
+A currency code is a **`CurrencyCode`**, from the same namespace: the code itself, and how amounts in that currency are rounded. See [Currency codes and rounding](#currency-codes-and-rounding) below.
 
 ## Wiring the service
 
@@ -95,17 +95,28 @@ A broken cache never breaks the read: if the cache itself throws (a dropped conn
 
 👉 **See this in action:** [fetch_global_data.php](../examples/1-Getting-Started/fetch_global_data.php) wires up a file-based cache and shows a cached call, a forced refresh, and clearing the cache.
 
-### Currency-correct rounding
+### Currency codes and rounding
+
+The currency of a transaction or a refund is a `CurrencyCode`. Create it from the code your shop has on the order. Every currency works, with nothing to register:
+
+```php
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
+
+$currency = new CurrencyCode('CHF'); // throws an InvalidArgumentException unless it is 3 letters
+
+$currency->value;                            // 'CHF', for your database
+$currency->equals(new CurrencyCode('EUR'));  // false; compare with equals(), not with ===
+```
 
 Most ISO 4217 currencies use 2 decimal places, but not all: some (e.g. `JPY`, `KRW`) have no minor unit, others (e.g. `BHD`, `KWD`) use 3. Rounding a JPY amount to 2 decimals invents fractions of a Yen that gateways reject; rounding a KWD amount to 2 silently discards a valid third digit.
 
-`CurrencyRoundingService` handles that. It is static and involves no API call, so it needs neither the service nor a gateway:
+`CurrencyCode` knows the decimals of each currency, without an API call:
 
 ```php
-CurrencyRoundingService::round(1500.756, 'JPY'); // 1501.0  (0 decimals)
-CurrencyRoundingService::round(10.126, 'EUR');   // 10.13   (2 decimals, the default)
-CurrencyRoundingService::decimalsFor('KWD');                        // 3
-CurrencyRoundingService::areAmountsEqual(10.1261, 10.1259, 'KWD');  // true
+(new CurrencyCode('JPY'))->round(1500.756);                   // 1501.0  (0 decimals)
+(new CurrencyCode('EUR'))->round(10.126);                     // 10.13   (2 decimals)
+(new CurrencyCode('KWD'))->decimals();                        // 3
+(new CurrencyCode('KWD'))->areAmountsEqual(10.1261, 10.1259); // true
 ```
 
 Compare amounts through `areAmountsEqual()` rather than `==`, so a difference below the currency's smallest unit is not mistaken for a real mismatch.

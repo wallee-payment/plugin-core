@@ -9,6 +9,16 @@ use Wallee\PluginCore\Tax\Tax;
 
 class TaxTest extends TestCase
 {
+    public function testInvisibleCharactersAreRemovedFromTheTitle(): void
+    {
+        $this->assertSame('VAT', (new Tax("V\u{200B}AT", 19.0))->title);
+    }
+
+    public function testInvisibleCharactersDoNotCountTowardsTheMinimumLength(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new Tax("A\u{200B}", 19.0);
+    }
     public function testTitleExactBoundaryHigh(): void
     {
         $title = str_repeat('A', 40);

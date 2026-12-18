@@ -25,6 +25,21 @@ class AddressTest extends TestCase
         $this->assertNull($address->street);
     }
 
+    public function testSanitizeRemovesInvisibleCharactersFromEveryField(): void
+    {
+        $address = new Address();
+        $fields = ['city', 'country', 'dependentLocality', 'phoneNumber', 'postalState', 'postcode', 'sortingCode', 'street'];
+        foreach ($fields as $field) {
+            $address->$field = "\u{200B}ab\x00cd";
+        }
+
+        $address->sanitize();
+
+        foreach ($fields as $field) {
+            $this->assertSame('abcd', $address->$field, $field);
+        }
+    }
+
     public function testSanitizeStripsLineBreaksFromEveryField(): void
     {
         $address = new Address();
@@ -77,6 +92,18 @@ class AddressTest extends TestCase
         $address->sanitize();
 
         $this->assertSame(str_repeat('a', 300), $address->street);
+    }
+
+    public function testSanitizeTruncatesTheOtherLimitedFields(): void
+    {
+        $address = new Address();
+        $address->dependentLocality = $address->phoneNumber = $address->sortingCode = str_repeat('1', 150);
+
+        $address->sanitize();
+
+        $this->assertSame(str_repeat('1', 100), $address->dependentLocality);
+        $this->assertSame(str_repeat('1', 100), $address->phoneNumber);
+        $this->assertSame(str_repeat('1', 100), $address->sortingCode);
     }
     public function testToString(): void
     {

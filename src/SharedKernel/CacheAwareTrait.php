@@ -105,6 +105,33 @@ trait CacheAwareTrait
     }
 
     /**
+     * Returns the cached value for $key, or null when there is none.
+     *
+     * For values that cannot be computed on a miss; use {@see remember()} for those that
+     * can. Also null when no cache is configured, when a refresh is forced or when the
+     * cache itself fails.
+     *
+     * @param string $key The cache key, shaped as described on {@see remember()}.
+     * @return mixed The cached value, or null.
+     */
+    protected function recall(string $key): mixed
+    {
+        $cache = $this->sdkProvider->getCache();
+
+        if ($cache === null || $this->isForceRefreshEnabled()) {
+            return null;
+        }
+
+        try {
+            return $cache->get($key);
+        } catch (\Throwable $e) {
+            $this->logCacheFailure('get', $key, $e);
+
+            return null;
+        }
+    }
+
+    /**
      * Returns a cached value for $key, computing and storing it on a miss.
      *
      * Bypasses the cached value — without ever calling the cache's `get()` —
@@ -163,5 +190,23 @@ trait CacheAwareTrait
         }
 
         return $value;
+    }
+
+    /**
+     * Caches a value, if a cache is configured. A cache that fails is logged, not thrown.
+     *
+     * @param string $key The cache key, shaped as described on {@see remember()}.
+     * @param mixed $value The value to cache.
+     * @param int $defaultTtl Seconds until the value expires, used unless
+     *        {@see CacheControlTrait::setCacheTtl()} set an override.
+     * @return void
+     */
+    protected function store(string $key, mixed $value, int $defaultTtl): void
+    {
+        try {
+            $this->sdkProvider->getCache()?->set($key, $value, $this->getCacheTtl() ?? $defaultTtl);
+        } catch (\Throwable $e) {
+            $this->logCacheFailure('set', $key, $e);
+        }
     }
 }

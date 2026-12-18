@@ -15,6 +15,8 @@ The fundamental problem with **webhook invocations** is that they are asynchrono
 3. **Calculate Path:** It determines the transition path: `[PENDING -> AUTHORIZED -> FULFILL]`.
 4. **Execute Loop:** It executes the commands for **every step** in that path, in order.
 
+States outside the main path are caught up the same way. `DECLINE` can only follow `COMPLETED`, so a shop whose last processed state is `AUTHORIZED` runs `[COMPLETED -> DECLINE]`.
+
 **Why?** This guarantees that the shop's data always reaches the correct final state and triggers all necessary side effects (emails, invoices), even if intermediate invocations were lost or arrived out of order.
 
 The states above are a `Transaction`'s, but the loop is entity-agnostic: a `Refund`, `DeliveryIndication`, `ManualTask` or any other webhook entity runs through the same path calculation against its own state machine.
@@ -51,7 +53,7 @@ To prevent this, `plugin-core` orchestrates a strict locking lifecycle via the `
 
 Each step of the catch-up loop runs as `preProcess()` → *Command* → `postProcess()`, with the processor calling those hooks on your lifecycle handler:
 
-1. **Pre-Process:** Acquires locks and re-checks the state (to skip duplicates). Return `false` to skip the step.
+1. **Pre-Process:** Acquires locks and re-checks the state (to skip duplicates). Return `false` to skip the step, except for an entity registered to [notify on every change](Webhook-Processor.md#changes-without-a-new-state-setnotifyeverychange), whose state is expected to repeat.
 2. **Execute:** Runs the business logic Command.
 3. **Post-Process:** Records the new state in your `webhook_progress` table and releases locks.
 

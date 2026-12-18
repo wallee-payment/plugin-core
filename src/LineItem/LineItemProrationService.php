@@ -4,7 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\LineItem;
 
-use Wallee\PluginCore\GlobalData\Currency\CurrencyRoundingService;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
@@ -43,10 +43,10 @@ final class LineItemProrationService
      *
      * @param LineItem[] $items The original line items to scale.
      * @param float $targetAmount The total the scaled items must sum to.
-     * @param string $currencyCode A 3-letter ISO 4217 currency code (e.g. 'EUR', 'JPY').
+     * @param CurrencyCode $currencyCode The currency of the amounts.
      * @return LineItem[] The scaled line items (new objects; $items is untouched).
      */
-    public function scaleItems(array $items, float $targetAmount, string $currencyCode): array
+    public function scaleItems(array $items, float $targetAmount, CurrencyCode $currencyCode): array
     {
         if ($items === []) {
             return [];
@@ -57,7 +57,7 @@ final class LineItemProrationService
             $currentTotal += $item->amountIncludingTax;
         }
 
-        if (CurrencyRoundingService::round($currentTotal, $currencyCode) === 0.0) {
+        if ($currencyCode->round($currentTotal) === 0.0) {
             return $items;
         }
 
@@ -66,7 +66,7 @@ final class LineItemProrationService
         $scaledItems = [];
         foreach ($items as $item) {
             $scaledItem = clone $item;
-            $scaledItem->amountIncludingTax = CurrencyRoundingService::round($scaledItem->amountIncludingTax * $factor, $currencyCode);
+            $scaledItem->amountIncludingTax = $currencyCode->round($scaledItem->amountIncludingTax * $factor);
             $scaledItem->unitPriceIncludingTax = UnitPriceCalculator::deriveUnitPrice($scaledItem->amountIncludingTax, $scaledItem->quantity);
             $scaledItems[] = $scaledItem;
         }
@@ -79,7 +79,7 @@ final class LineItemProrationService
             $appliedAmount += $scaledItem->amountIncludingTax;
         }
 
-        $roundingDifference = CurrencyRoundingService::round($targetAmount - $appliedAmount, $currencyCode);
+        $roundingDifference = $currencyCode->round($targetAmount - $appliedAmount);
 
         if ($roundingDifference !== 0.0) {
             $this->logger->debug('Absorbing proration rounding drift into the first line item.', [
@@ -89,7 +89,7 @@ final class LineItemProrationService
             ]);
 
             $firstItem = $scaledItems[0];
-            $firstItem->amountIncludingTax = CurrencyRoundingService::round($firstItem->amountIncludingTax + $roundingDifference, $currencyCode);
+            $firstItem->amountIncludingTax = $currencyCode->round($firstItem->amountIncludingTax + $roundingDifference);
             $firstItem->unitPriceIncludingTax = UnitPriceCalculator::deriveUnitPrice($firstItem->amountIncludingTax, $firstItem->quantity);
         }
 

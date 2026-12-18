@@ -9,7 +9,7 @@ Every domain exception thrown by PluginCore extends `AbstractDomainException`, w
 - **`false` (the default):** The failure is terminal. It reflects a business-rule or validation error (e.g. `InvalidRefundException`), and retrying the exact same request will fail again — the request itself needs to change.
 - **`true`:** The failure is retryable (e.g. a network hiccup, or a concurrent update). Retrying the same request is expected to succeed.
 
-A failure where the request never reached the Wallee Portal — a connection error — is reported as retryable by **every** domain, not just some of them. Individual gateways add the retryable causes only they can recognise: `TransactionGateway`, for instance, also treats a version conflict from a concurrent update as retryable, because re-reading and retrying resolves it.
+A connection error or a timeout is reported as retryable by **every** domain, not just some of them. Individual gateways add the retryable causes only they can recognise: `TransactionGateway`, for instance, also treats a version conflict from a concurrent update as retryable, because re-reading and retrying resolves it.
 
 ```php
 try {
@@ -18,6 +18,8 @@ try {
     $e->isRetryable() ? $this->scheduleRetry($context) : $this->reportFailure($e);
 }
 ```
+
+After a connection error or a timeout, the Wallee Portal may already have processed the request. When you retry a refund or a partial capture, send the same `externalId` as the first time, so the money is not moved twice (see [Retrying a Refund](../3-Post-Payment/Refund.md#retrying-a-refund)).
 
 👉 **See this in action:** [error_handling.php](../examples/1-Getting-Started/error_handling.php)
 

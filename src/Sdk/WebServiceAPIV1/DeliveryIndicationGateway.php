@@ -17,6 +17,8 @@ use Wallee\Sdk\Model\DeliveryIndication as SdkDeliveryIndication;
 use Wallee\Sdk\Model\EntityQuery as SdkEntityQuery;
 use Wallee\Sdk\Model\EntityQueryFilter as SdkEntityQueryFilter;
 use Wallee\Sdk\Model\EntityQueryFilterType as SdkEntityQueryFilterType;
+use Wallee\Sdk\Model\EntityQueryOrderBy as SdkEntityQueryOrderBy;
+use Wallee\Sdk\Model\EntityQueryOrderByType as SdkEntityQueryOrderByType;
 use Wallee\Sdk\Service\DeliveryIndicationService as SdkDeliveryIndicationService;
 
 /**
@@ -60,9 +62,15 @@ class DeliveryIndicationGateway implements DeliveryIndicationGatewayInterface
         $filter->setFieldName('transaction.id');
         $filter->setValue($transactionId);
 
+        // Each capture raises its own delivery indication; the newest one belongs to the
+        // latest capture, which decides the transaction's outcome.
+        $orderBy = new SdkEntityQueryOrderBy();
+        $orderBy->setFieldName('id');
+        $orderBy->setSorting(SdkEntityQueryOrderByType::DESC);
+
         $query = new SdkEntityQuery();
         $query->setFilter($filter);
-        // A transaction has at most one delivery indication.
+        $query->setOrderBys([$orderBy]);
         $query->setNumberOfEntities(1);
 
         $this->logger->debug('Calling delivery indication operation.', ['operation' => $operation] + $context);

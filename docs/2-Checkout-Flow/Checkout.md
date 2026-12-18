@@ -16,7 +16,7 @@ It contains:
   * `billingPersonalDetails` / `billingCompanyDetails` — the billing contact. Its email address is also the transaction's customer email address.
   * `shippingPersonalDetails` / `shippingCompanyDetails` — the shipping recipient. Setting either one is enough for the shipping address to use the shipping recipient only (for example a name with no company). When both are left empty, the shipping address carries the billing contact's details.
 * **Customer ID (optional):** `customerId` — your shop's own ID for a customer with an account. Saved payment methods are linked to this customer (see [Token](Token.md)), so set it only for customers with an account and leave it `null` for guests. Never use a shared placeholder such as `"guest"` or `"0"`: every guest would become the same customer and could be offered another guest's saved payment method. An empty or blank value is treated like `null`. Leaving it empty when updating a transaction does not remove a customer ID that the transaction already has.
-* **Settings:** Currency, Language, Success/Fail URLs (as `Url` value objects).
+* **Settings:** Currency (as a [`CurrencyCode`](../1-Getting-Started/GlobalData.md#currency-codes-and-rounding)), Language, Success/Fail URLs (as `Url` value objects).
 
 **2. The "Upsert" Strategy**
 One of the hardest problems in payment integration is handling browser navigation.
@@ -37,18 +37,23 @@ The engine supports multiple ways to present the payment form, controlled via **
 * **Iframe:** Renders the form inside your shop via JavaScript.
 * **Lightbox:** Renders the form in a modal overlay.
 
-**5. Confirmation: Implicit vs Explicit**
+**5. Confirmation**
 
-The standard integration modes (**Payment Page**, **Iframe**, **Lightbox**) confirm the transaction **implicitly**: when the customer interacts with the payment widget, the Wallee Portal confirms and processes the transaction on its own — shop code never needs to confirm it.
+Only your shop knows when an order is final, so it confirms the transaction with `TransactionService::confirmTransaction($spaceId, $transactionId)`, in every integration mode. (To leave this to the Wallee Portal instead, see [Automatic confirmation](#automatic-confirmation).) Confirm when the customer places the order, once your shop's order exists and before the payment starts:
 
-Explicit confirmation with `TransactionService::confirmTransaction($spaceId, $transactionId)` is for flows where the shop confirms the transaction itself:
+* **Payment Page** — confirm, then redirect the customer to the payment page.
+* **Iframe** — let the customer fill in the form and validate it, confirm, then submit it.
+* **Lightbox** — confirm, then open the lightbox.
+* **No payment form** (MOTO, backend admin orders) — confirm, then apply the [charge flow](Charge.md#when-you-do-need-applyflow-explicit-flows).
 
-* **Manual creation** — MOTO / backend admin orders placed by a merchant on behalf of the customer, where no payment widget is shown.
-* **Confirming at order placement** — the shop locks the transaction once its order exists.
+The button that [`renderHtml()`](#custom-ui-rendering) adds for the iframe and the lightbox starts the payment right away, so confirm before you show it.
+
+Without automatic confirmation, a payment submitted on a transaction that is still `PENDING` fails: the transaction becomes `FAILED` and the customer is sent to your failure URL.
 
 The method only confirms; it never changes the transaction's data, and it returns the confirmed transaction, read again after the confirmation. Once a transaction is confirmed its data can no longer be changed, so a shop that has to send its final order data (for example the order number) does it first, with `upsert()` right before confirming:
 
 ```php
+$context->orderPlaced = true; // The final order data: always sent.
 $transaction = $transactionService->upsert($context, $persistence);
 
 if ($transaction->id !== $transactionId) {
@@ -67,6 +72,22 @@ Compare the returned ID before confirming: `upsert()` creates a new transaction 
 * **Any other failure:** it is thrown as a `TransactionException` at once, without retrying.
 
 `TransactionNotConfirmableException` extends `TransactionException`.
+
+#### Automatic confirmation
+
+If your plugin should not confirm transactions itself, set `autoConfirmationEnabled` to `true` (the default is `false`). You then don't need to call `confirmTransaction()`: the Wallee Portal confirms the transaction by itself.
+
+```php
+$context->autoConfirmationEnabled = true; // Before the transaction is created.
+$transaction = $transactionService->upsert($context, $persistence);
+// No confirmTransaction() needed.
+```
+
+* **Set it before the transaction is created.** A later update does not change it.
+* **The transaction may be confirmed early**, for example as soon as the customer opens the payment page. From then on its amount and data are fixed, even if your shop has not placed the order yet. If the customer goes back and changes the cart, `upsert()` creates a new transaction.
+* **It is meant for the payment page, iframe and lightbox.** When the customer sees no payment form, still confirm before you apply the [charge flow](Charge.md#when-you-do-need-applyflow-explicit-flows).
+
+It suits transactions that are created with their final data, such as a payment link for an existing order.
 
 ### Custom UI Rendering
 
@@ -96,6 +117,18 @@ $item->type = LineItem::TYPE_PRODUCT; // TYPE_DISCOUNT, with a negative amount, 
 $item->addTax(new Tax('VAT', 7.7));
 ```
 
+### Unique IDs
+
+`uniqueId` identifies the line within the transaction, and refunds and captures name the line by it. Set it to your shop's own ID for the line, such as the product's SKU. Two lines may have the same ID, for example the same product added twice. PluginCore keeps the first line's ID and adds `-2`, `-3` and so on to the others, skipping IDs another line already uses:
+
+| Your lines | Sent to the API |
+|---|---|
+| `TSHIRT-RED`, `TSHIRT-RED`, `shipping` | `TSHIRT-RED`, `TSHIRT-RED-2`, `shipping` |
+
+The same lines in the same order always get the same IDs, so an update matches the transaction it changes. An ID longer than 200 characters is shortened, and IDs that differ only in case are different IDs. A line without an ID throws a `TransactionException` before any API call. Your own `LineItem` objects are not changed: to refund or capture a line, use the IDs of the transaction's line items, as `getRefundableLineItems()` returns them.
+
+👉 **See this in action:** [unique_line_item_ids.php](../examples/2-Checkout-Flow/unique_line_item_ids.php)
+
 ### Per-Item Discounts
 
 A `TYPE_DISCOUNT` line item represents a discount as its own row (e.g. a cart-wide coupon). If instead a single product's price was reduced (e.g. a sale price on that SKU), report the discount on `$item->discountIncludingTax` so the Wallee Portal can display and reconcile it accurately — `$item->amountIncludingTax` should already reflect the discounted (final) price:
@@ -106,6 +139,25 @@ $item->discountIncludingTax = 10.00; // The discount applied (original price was
 ```
 
 Compute this as the item's pre-discount amount minus `$item->amountIncludingTax` (e.g. for a Magento quote item, `rowTotalInclTax - amountIncludingTax`), or the discount amount directly for a shipping line. Leave it `null` (the default) if the item has no per-item discount.
+
+### Cart Discounts
+
+A discount on the whole cart, such as a coupon, has no tax rate of its own. When the cart mixes tax rates, send it as one discount line per rate, each in proportion to the amount at that rate, so the transaction's tax is correct. `spreadDiscount()` builds those lines from the line items the discount applies to:
+
+```php
+$products = new LineItemCollection($book, $tshirt); // 40.00 at 2.6% VAT, 60.00 at 8.1% VAT
+$coupon = $products->spreadDiscount('coupon-SUMMER', 'Coupon SUMMER', 10.00, new CurrencyCode('CHF'));
+$context->lineItems = new LineItemCollection(...$products->all(), ...$coupon->all());
+```
+
+| Discount line | Amount | Tax |
+|---|---|---|
+| Coupon SUMMER (2.6% tax) | −4.00 | VAT 2.6% |
+| Coupon SUMMER (8.1% tax) | −6.00 | VAT 8.1% |
+
+Pass the line items the discount applies to: usually the products, and shipping too if your shop discounts it. Line items with the same taxes share one discount line, and line items without taxes get a tax-free one. The amounts are rounded to the currency's precision and always add up to the discount exactly. Every discount line gets the ID you pass, and the second and later ones get a suffix when sent (see [Unique IDs](#unique-ids)).
+
+👉 **See this in action:** [cart_discount.php](../examples/2-Checkout-Flow/cart_discount.php)
 
 ### Custom Attributes
 
@@ -118,7 +170,7 @@ $item->attributes = new LineItemAttributeCollection(
 );
 ```
 
-`$id` and `$value` are self-sanitized on construction (`$id` is lowercased to alphanumeric characters and capped at 40 characters; `$value` is capped at 512 characters), so oversized or malformed shop data doesn't need to be validated beforehand.
+All three are self-sanitized on construction (`$id` is lowercased to alphanumeric characters and capped at 40 characters; `$label` and `$value` are capped at 512 characters), so oversized or malformed shop data doesn't need to be validated beforehand.
 
 ### Taxes
 
@@ -128,19 +180,29 @@ Add one or more `Tax` entries via `$item->addTax()`:
 $item->addTax(new Tax('VAT', 7.7)); // 7.7% VAT
 ```
 
-`$title` must be at least 2 characters — this is the one case that fails fast rather than silently truncating, since there's no sensible way to auto-correct a too-short title — and is capped at 40 characters if longer.
+`$title` must be at least 2 visible characters — this is the one case that fails fast rather than silently truncating, since there's no sensible way to auto-correct a too-short title — and is capped at 40 characters if longer.
 
 ### Line Items Must Match the Total
 
-Before a transaction is sent, its line items are checked against `TransactionContext::$expectedGrandTotal`, after rounding to the currency's precision:
+Before a transaction is sent, each line item's amount and discount is rounded to the currency's precision, because the API rejects an amount with more decimals than the currency has. The customer is charged the sum of those rounded line items, so it is checked against `TransactionContext::$expectedGrandTotal`, rounded the same way:
 
 - **A small difference** is balanced with a `Rounding Adjustment` line item (unique ID `rounding-adjustment`), a fee or a discount depending on the direction. The cart is sent with that extra line. "Small" means up to **10 minor units of the transaction's currency**: 0.10 EUR or CHF, 10 JPY (which has no minor unit), 0.010 BHD or KWD (which have three decimals).
 - **A larger difference** throws a `TransactionException` and nothing is sent. So does any difference while line item consistency is turned off in your settings (`getLineItemConsistencyEnabled()` returning `false`).
-- **A negative total** (for example gift cards worth more than the cart) is capped at zero: discount lines are reduced so the line items add up to 0.00.
+- **A negative total** (for example gift cards worth more than the cart) is capped at zero: discount lines are reduced in proportion, rounded to the currency, so the line items add up to exactly 0.00. The largest discount takes any rounding difference.
 
 If your shop's carts can legitimately end further off the total, for example because many lines are rounded one by one, raise the limit with `getLineItemConsistencyMaxMinorUnits()` in your settings provider. It returns the number of minor units (`50` allows 0.50 EUR, 50 JPY or 0.050 BHD); `null` keeps the default of 10, and a negative number is rejected with an `\InvalidArgumentException`.
 
 These checks apply to creating and updating the transaction alike, so `upsert()` sends the same cart whether it creates a transaction or updates the existing one. A cart rejected by them is your shop's error to fix: `upsert()` throws instead of creating a new transaction for it, and the transaction in your session is kept.
+
+## Text From Your Shop
+
+Customers paste text into forms, and it can carry characters nobody sees, such as a zero-width space in a street name. You can pass addresses, names, company details, tax titles and the shipping method as your shop stores them:
+
+* Invisible characters are removed, and line breaks become spaces. Accents, emoji and other alphabets are kept; an emoji made of several joined ones is split into them.
+* Text that is too long is shortened. The exception is the email address: the API rejects one longer than 254 characters.
+* Bytes that are not valid UTF-8 become `?`, also in the name, SKU and attributes of a line item.
+
+`merchantReference`, `invoiceMerchantReference` and `customerId` identify the order and the customer in your shop, so they are sent exactly as you set them. Use only printable ASCII characters (letters without accents, digits, spaces and common punctuation), or the API rejects the request.
 
 ## Integration Guide
 
@@ -149,7 +211,7 @@ These checks apply to creating and updating the transaction alike, so `upsert()`
 Create a class that implements `TransactionPersistenceInterface`. This allows the library to store the Wallee Transaction ID against your cart/session.
 
 ```php
-// The one method the host application must implement.
+// The one method the shop plugin must implement.
 public function persist(int $transactionId): void
 {
     $_SESSION['wallee_transaction_id'] = $transactionId;
@@ -165,24 +227,24 @@ use Wallee\PluginCore\Sdk\WebServiceAPIV1\TransactionGateway;
 
 $sdkProvider = new SdkProvider(new Settings($settingsProvider));
 $gateway = new TransactionGateway($sdkProvider, $logger, $settings);
-$transactionService = new TransactionService($gateway, $consistencyService, $logger);
+$transactionService = new TransactionService($gateway, $consistencyService, $settings, $logger);
 ```
 
 ### Currency-Aware Rounding
 
-`LineItemConsistencyService` rounds line item amounts to the number of decimal places the transaction's currency actually uses, not always 2. Most currencies use 2 decimals, but some (e.g. `JPY`, `KRW`) have no minor unit at all, and others (e.g. `BHD`, `KWD`) use 3.
+Line item amounts are rounded to the number of decimal places the transaction's currency actually uses, not always 2: CHF 10.005 is sent as 10.01 and JPY 1500.4 as 1500. Your own `LineItem` objects are left as they are. Most currencies use 2 decimals, but some (e.g. `JPY`, `KRW`) have no minor unit at all, and others (e.g. `BHD`, `KWD`) use 3.
 
-If your shop needs to round a monetary amount to the same currency-correct precision elsewhere (e.g. before displaying a price), use `CurrencyRoundingService` directly:
+If your shop needs to round a monetary amount to the same currency-correct precision elsewhere (e.g. before displaying a price), use the currency's `CurrencyCode`:
 
 ```php
-use Wallee\PluginCore\GlobalData\Currency\CurrencyRoundingService;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 
-CurrencyRoundingService::round(1500.756, 'JPY'); // 1501.0   (0 decimals)
-CurrencyRoundingService::round(10.1256, 'KWD');  // 10.126   (3 decimals)
-CurrencyRoundingService::round(10.126, 'EUR');   // 10.13    (2 decimals, the default)
+(new CurrencyCode('JPY'))->round(1500.756); // 1501.0   (0 decimals)
+(new CurrencyCode('KWD'))->round(10.1256);  // 10.126   (3 decimals)
+(new CurrencyCode('EUR'))->round(10.126);   // 10.13    (2 decimals)
 ```
 
-It lives alongside the `Currency` entity under [Global Data](../1-Getting-Started/GlobalData.md#currency-correct-rounding), which also documents `decimalsFor()` and `areAmountsEqual()`.
+See [Currency codes and rounding](../1-Getting-Started/GlobalData.md#currency-codes-and-rounding) for what else it offers, such as `areAmountsEqual()`.
 
 ### Step 3: The Checkout Controller
 
@@ -209,11 +271,29 @@ Once a transaction exists, the [Upsert Strategy](#core-concepts) above lets you 
 A transaction's data can only be changed while it is `PENDING`, before it is confirmed. `upsert()` follows these rules:
 
 * **The transaction is `PENDING`:** it is updated in place and the same transaction is returned.
+* **Nothing changed since the last update:** the update is not sent and the transaction is returned as it is. This needs a cache, see [Skipping Unchanged Updates](#skipping-unchanged-updates).
 * **Another request changes the transaction at the same moment:** this happens when several requests of one checkout run in parallel (for example while the customer picks a shipping method). `upsert()` reads the transaction again and retries a few times, and does **not** create a second transaction. If the conflict persists, the existing transaction is returned unchanged, so the changes of that call are not applied. The next call, or the confirmation step, sends the current cart again.
 * **The transaction is no longer `PENDING`, cannot be found, or the update is rejected for another reason:** a new transaction is created and its ID is passed to your `TransactionPersistenceInterface`.
+* **Privacy mode is on and the transaction holds personal data:** a new transaction is created instead, because an update would keep that data. See [Privacy Mode](#privacy-mode).
 * **The line items do not match the total:** see [Line Items Must Match the Total](#line-items-must-match-the-total). A small difference is balanced before the update is sent; a larger one throws, and no new transaction is created.
 
 Compare the returned transaction's ID with the one you had before: when it differs, a new transaction was created. Anything already shown to the customer for the old one, such as an Iframe or Lightbox, must be loaded again with the new transaction.
+
+### Skipping Unchanged Updates
+
+A checkout often calls `upsert()` on every page view, mostly with the same data as before. Give `SdkProvider` a cache, and an update that carries exactly the data last sent for the transaction is skipped:
+
+```php
+$sdkProvider = new SdkProvider($settings, cache: $cache);
+```
+
+`$cache` implements `Wallee\PluginCore\SharedKernel\CacheInterface`, which has the same methods as a PSR-16 cache, and must be shared between requests. Without a cache, or when the cache fails or is cleared, the update is sent.
+
+* The transaction is still read on every call, so one that is no longer `PENDING` is replaced as described above.
+* Only a hash of the data is cached, for one hour.
+* A change made to the transaction outside `upsert()` is not noticed. When the customer places the order, set `$context->orderPlaced = true` on the last `upsert()` before confirming: that update is always sent.
+
+👉 **See this in action:** [skip_unchanged_update.php](../examples/2-Checkout-Flow/skip_unchanged_update.php)
 
 ## Available Payment Methods
 
@@ -238,13 +318,41 @@ This is **eligibility-aware**: it only returns methods that can actually be used
 
 ## Confirming the Transaction
 
-With a transaction created (and optionally modified), and the [available payment methods](#available-payment-methods) known, confirm the transaction in whichever [Integration Mode](#core-concepts) your space uses:
+With a transaction created (and optionally modified), and the [available payment methods](#available-payment-methods) known, confirm the transaction when the customer places the order, then start the payment in whichever [Integration Mode](#core-concepts) your shop uses:
 
 * **Payment Page** — see [5_confirm_payment_page.php](../examples/2-Checkout-Flow/5_confirm_payment_page.php).
 * **Iframe** — see [5_confirm_iframe.php](../examples/2-Checkout-Flow/5_confirm_iframe.php).
 * **Lightbox** — see [5_confirm_lightbox.php](../examples/2-Checkout-Flow/5_confirm_lightbox.php).
-* **Manual / explicit `confirmTransaction()`** (MOTO, backend admin orders) — see [5_confirm_manual.php](../examples/2-Checkout-Flow/5_confirm_manual.php). Confirming alone does not charge the transaction; without a widget to trigger it implicitly, you must also apply its [charge flow](Charge.md#when-you-do-need-applyflow-explicit-flows) explicitly.
+* **No payment form** (MOTO, backend admin orders) — see [5_confirm_manual.php](../examples/2-Checkout-Flow/5_confirm_manual.php). Confirming alone does not charge the customer, so you must also apply the [charge flow](Charge.md#when-you-do-need-applyflow-explicit-flows).
 * **Custom UI** (a reactive frontend built on [IntegratedPaymentRenderService](#custom-ui-rendering)) — see [5_confirm_custom_ui.php](../examples/2-Checkout-Flow/5_confirm_custom_ui.php).
+
+## Privacy Mode
+
+With privacy mode on, a transaction carries no personal data until the customer places the order. Turn it on by returning `true` from your settings provider's `getPrivacyModeEnabled()`, usually from a setting the merchant controls.
+
+Fill the context with the customer's full data as usual. Until the order is placed, every create and update sends only this:
+
+| Context field | Sent in privacy mode |
+|---|---|
+| `billingAddress`, `shippingAddress` | The country only |
+| `billingPersonalDetails`, `shippingPersonalDetails` | Nothing |
+| `billingCompanyDetails`, `shippingCompanyDetails` | Nothing |
+| `customerId` | Nothing |
+
+Line items, amounts, currency, language and URLs are sent as usual. `metaData` is sent as you set it, so leave personal data, such as customer notes, out of it.
+
+When the customer places the order, set `orderPlaced` on the context you upsert right before confirming, or on the context you pass to `createTransaction()` if you create the transaction only then. That call sends the full data:
+
+```php
+$context->orderPlaced = true;
+$transaction = $transactionService->upsert($context, $persistence);
+// Confirm only if $transaction->id is the ID you already had.
+$transactionService->confirmTransaction($spaceId, $transaction->id);
+```
+
+A transaction that already holds personal data, for example one created before privacy mode was turned on, is not reused before the order is placed: an update would keep that data, so `upsert()` creates a new transaction instead.
+
+👉 **See this in action:** [privacy_mode.php](../examples/2-Checkout-Flow/privacy_mode.php)
 
 ## Context Used by a Transaction
 
@@ -347,7 +455,7 @@ It never throws: when the transaction cannot be read, you get your default back,
 
 ## Holding an Order for Review
 
-After a payment is captured, the Wallee Portal may raise a **delivery indication** asking the merchant to confirm the order is safe to ship. See **[DeliveryIndication.md](DeliveryIndication.md)** for reading an indication and recording that decision via `DeliveryIndicationService`.
+After each capture, the Wallee Portal raises a **delivery indication**: whether the order is safe to ship. It is usually decided right away; when it is left for review, the merchant decides. See **[DeliveryIndication.md](DeliveryIndication.md)** for reading an indication and recording that decision via `DeliveryIndicationService`.
 
 ## Enabling Recurring Payments (Tokenization)
 

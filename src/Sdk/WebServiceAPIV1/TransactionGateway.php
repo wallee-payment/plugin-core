@@ -10,6 +10,7 @@ use Wallee\PluginCore\Customer\PersonalDetails;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemAttribute;
 use Wallee\PluginCore\LineItem\LineItemAttributeCollection;
+use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
@@ -19,8 +20,12 @@ use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\TransactionMapperTrait;
 use Wallee\PluginCore\Settings\IntegrationMode as IntegrationModeEnum;
 use Wallee\PluginCore\Settings\Settings;
+use Wallee\PluginCore\SharedKernel\CacheAwareTrait;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 use Wallee\PluginCore\Tax\Tax;
 use Wallee\PluginCore\Transaction\Exception\TransactionException;
+use Wallee\PluginCore\Transaction\LineItemVersion\State as LineItemVersionState;
+use Wallee\PluginCore\Transaction\LineItemVersion\TransactionLineItemVersion;
 use Wallee\PluginCore\Transaction\PaymentUrl;
 use Wallee\PluginCore\Transaction\Transaction;
 use Wallee\PluginCore\Transaction\TransactionCollection;
@@ -34,9 +39,11 @@ use Wallee\Sdk\Model\LineItemCreate as SdkLineItemCreate;
 use Wallee\Sdk\Model\LineItemType as SdkLineItemType;
 use Wallee\Sdk\Model\TaxCreate as SdkTaxCreate;
 use Wallee\Sdk\Model\TransactionCreate as SdkTransactionCreate;
+use Wallee\Sdk\Model\TransactionLineItemVersionCreate as SdkTransactionLineItemVersionCreate;
 use Wallee\Sdk\Model\TransactionPending as SdkTransactionPending;
 use Wallee\Sdk\Service\TransactionIframeService as SdkTransactionIframeService;
 use Wallee\Sdk\Service\TransactionLightboxService as SdkTransactionLightboxService;
+use Wallee\Sdk\Service\TransactionLineItemVersionService as SdkTransactionLineItemVersionService;
 use Wallee\Sdk\Service\TransactionPaymentPageService as SdkTransactionPaymentPageService;
 use Wallee\Sdk\Service\TransactionService as SdkTransactionService;
 use Wallee\Sdk\VersioningException;
@@ -44,26 +51,27 @@ use Wallee\Sdk\VersioningException;
 #[LogContext(domain: 'transaction', subdomain: 'checkout')]
 class TransactionGateway implements TransactionGatewayInterface
 {
+    use CacheAwareTrait;
     use DomainLoggerTrait;
     use PaymentMethodMapperTrait;
+    use RequestHeaderAwareTrait;
     use TransactionMapperTrait;
 
-    private SdkTransactionService $transactionService;
+    /**
+     * How long, in seconds, the fingerprint of the data last sent is cached.
+     */
+    private const SENT_DATA_CACHE_TTL = 3600;
 
     public function __construct(
-        private readonly SdkProvider $sdkProvider,
+        private SdkProvider $sdkProvider,
         LoggerInterface $logger,
         private readonly Settings $settings,
     ) {
         $this->initializeLogger($logger);
-        $this->transactionService = $this->sdkProvider->getService(SdkTransactionService::class);
     }
 
     /**
      * Explicitly confirms a transaction on the server side.
-     *
-     * Standard integration modes confirm implicitly through the payment
-     * widget; this call is for manual flows (e.g. MOTO / backend orders).
      *
      * @param int $spaceId The space ID.
      * @param int $transactionId The transaction ID.
@@ -80,13 +88,13 @@ class TransactionGateway implements TransactionGatewayInterface
         try {
             // Read the current transaction to obtain the version required for
             // optimistic locking on the confirmation call.
-            $sdkTransaction = $this->transactionService->read($spaceId, $transactionId);
+            $sdkTransaction = $this->sdkProvider->getService(SdkTransactionService::class)->read($spaceId, $transactionId);
 
             $sdkTransactionPending = new SdkTransactionPending();
             $sdkTransactionPending->setId($transactionId);
             $sdkTransactionPending->setVersion($sdkTransaction->getVersion());
 
-            $sdkConfirmed = $this->transactionService->confirm($spaceId, $sdkTransactionPending);
+            $sdkConfirmed = $this->sdkProvider->getService(SdkTransactionService::class)->confirm($spaceId, $sdkTransactionPending);
             $this->logger->debug("Gateway: Transaction confirmed successfully.", [
                 'transactionId' => $transactionId,
                 'spaceId' => $spaceId,
@@ -124,6 +132,8 @@ class TransactionGateway implements TransactionGatewayInterface
             'spaceId' => $context->spaceId,
         ]);
 
+        $context->sanitize();
+
         $sdkBillingAddress = $this->mapAddress($context->billingAddress, $context->billingPersonalDetails, $context->billingCompanyDetails);
         $sdkShippingAddress = $context->shippingAddress
             ? $this->mapShippingAddress($context->shippingAddress, $context)
@@ -136,7 +146,7 @@ class TransactionGateway implements TransactionGatewayInterface
         $sdkTransactionCreate->setShippingAddress($sdkShippingAddress);
         $sdkTransactionCreate->setLineItems($sdkLineItems);
 
-        $sdkTransactionCreate->setCurrency($context->currencyCode);
+        $sdkTransactionCreate->setCurrency($context->currencyCode->value);
         $sdkTransactionCreate->setLanguage($context->language);
         $sdkTransactionCreate->setCustomerEmailAddress($context->billingPersonalDetails?->emailAddress);
         $customerId = $this->customerIdToSend($context);
@@ -187,12 +197,15 @@ class TransactionGateway implements TransactionGatewayInterface
             $sdkTransactionCreate->setShippingMethod($context->shippingMethod);
         }
 
+        // Taken as an update of the same context, so a first update that changes nothing is skipped.
+        $fingerprint = self::fingerprint($this->mapToPending($context));
+
         try {
             $this->logger->debug("Gateway: Sending CREATE request to SDK.");
-            $sdkTransaction = $this->transactionService->create($context->spaceId, $sdkTransactionCreate);
+            $sdkTransaction = $this->sdkProvider->getService(SdkTransactionService::class)->create($context->spaceId, $sdkTransactionCreate);
             $this->logger->debug("Gateway: Transaction created successfully.", ['id' => $sdkTransaction->getId()]);
 
-            return $this->mapToTransaction($sdkTransaction);
+            $transaction = $this->mapToTransaction($sdkTransaction);
         } catch (\Throwable $e) {
             $this->logger->error("Gateway: Failed to create transaction.", ['exception' => $e]);
             throw SdkProvider::wrapException(
@@ -203,6 +216,10 @@ class TransactionGateway implements TransactionGatewayInterface
                 'Unable to create transaction.',
             );
         }
+
+        $this->rememberSentData($context->spaceId, $transaction, $fingerprint);
+
+        return $transaction;
     }
 
     /**
@@ -232,7 +249,7 @@ class TransactionGateway implements TransactionGatewayInterface
     public function find(int $spaceId, int $transactionId): ?Transaction
     {
         try {
-            $sdkTransaction = $this->transactionService->read($spaceId, $transactionId);
+            $sdkTransaction = $this->sdkProvider->getService(SdkTransactionService::class)->read($spaceId, $transactionId);
 
             // The V1 API returns an empty model instead of a 404 for unknown IDs.
             if ($sdkTransaction->getId() === null) {
@@ -279,6 +296,15 @@ class TransactionGateway implements TransactionGatewayInterface
     }
 
     /**
+     * Identifies the data of an update. Take it before setting the transaction's ID and
+     * version, which are not part of the data.
+     */
+    private static function fingerprint(SdkTransactionPending $data): string
+    {
+        return hash('sha256', serialize($data));
+    }
+
+    /**
      * Gets a transaction by ID and throws if failed.
      *
      * @param int $spaceId The space ID.
@@ -294,7 +320,7 @@ class TransactionGateway implements TransactionGatewayInterface
         ]);
 
         try {
-            $sdkTransaction = $this->transactionService->read($spaceId, $transactionId);
+            $sdkTransaction = $this->sdkProvider->getService(SdkTransactionService::class)->read($spaceId, $transactionId);
             $result = $this->mapToTransaction($sdkTransaction);
 
             $this->logger->debug("Gateway: Transaction read.", [
@@ -333,7 +359,7 @@ class TransactionGateway implements TransactionGatewayInterface
         ]);
 
         try {
-            $sdkResults = $this->transactionService->fetchPaymentMethods($spaceId, $transactionId, $mode);
+            $sdkResults = $this->sdkProvider->getService(SdkTransactionService::class)->fetchPaymentMethods($spaceId, $transactionId, $mode);
             return new PaymentMethodCollection(...array_map([$this, 'mapToPaymentMethod'], $sdkResults));
         } catch (\Throwable $e) {
             $this->logger->error("Gateway: Failed to fetch payment methods.", [
@@ -538,59 +564,16 @@ class TransactionGateway implements TransactionGatewayInterface
         return $sdkTaxCreate;
     }
 
-
     /**
-     * @inheritDoc
+     * Maps the context to the data of an update, without the transaction's ID and version.
      */
-    public function search(int $spaceId, TransactionSearchCriteria $criteria): TransactionCollection
+    private function mapToPending(TransactionContext $context): SdkTransactionPending
     {
-        $this->logger->debug("Gateway: Searching transactions.", ['spaceId' => $spaceId]);
-
-        $query = EntityQueryBuilder::build(
-            $criteria->limit,
-            $criteria->sortField,
-            $criteria->sortOrder,
-            $criteria->filters,
-        );
-
-        try {
-            $results = $this->transactionService->search($spaceId, $query);
-            return new TransactionCollection(...array_map([$this, 'mapToTransaction'], $results));
-        } catch (\Throwable $e) {
-            $this->logger->error("Gateway: Failed to search transactions.", ['exception' => $e]);
-            throw SdkProvider::wrapException(
-                $e,
-                TransactionException::class,
-                'search',
-                ['spaceId' => $spaceId],
-                'Unable to search transactions.',
-            );
-        }
-    }
-
-    /**
-     * Updates an existing transaction.
-     *
-     * @param int $transactionId The transaction ID.
-     * @param int $version The transaction version.
-     * @param TransactionContext $context The transaction context.
-     * @return Transaction The updated transaction.
-     * @throws \Exception If the update fails.
-     */
-    public function update(int $transactionId, int $version, TransactionContext $context): Transaction
-    {
-        $this->logger->debug("Gateway: Preparing to UPDATE transaction.", ['id' => $transactionId]);
-
         $sdkTransactionPending = new SdkTransactionPending();
-
-        $sdkTransactionPending->setId($transactionId);
-        $sdkTransactionPending->setVersion($version);
-
-        // Map the NEW data from the Context
         $sdkTransactionPending->setBillingAddress($this->mapAddress($context->billingAddress, $context->billingPersonalDetails, $context->billingCompanyDetails));
         $sdkTransactionPending->setShippingAddress($context->shippingAddress ? $this->mapShippingAddress($context->shippingAddress, $context) : null);
         $sdkTransactionPending->setLineItems(array_map([$this, 'mapLineItem'], $context->lineItems->all()));
-        $sdkTransactionPending->setCurrency($context->currencyCode);
+        $sdkTransactionPending->setCurrency($context->currencyCode->value);
         $sdkTransactionPending->setLanguage($context->language);
         $sdkTransactionPending->setCustomerEmailAddress($context->billingPersonalDetails?->emailAddress);
         $customerId = $this->customerIdToSend($context);
@@ -614,19 +597,103 @@ class TransactionGateway implements TransactionGatewayInterface
             $sdkTransactionPending->setFailedUrl($context->failedUrl->value);
         }
 
+        return $sdkTransactionPending;
+    }
+
+    /**
+     * Caches the fingerprint of the data just sent, unless a parallel request already
+     * cached one for a later version.
+     */
+    private function rememberSentData(int $spaceId, Transaction $transaction, string $fingerprint): void
+    {
+        $key = self::sentDataCacheKey($spaceId, $transaction->id);
+        $sent = $this->recall($key);
+
+        if (is_array($sent) && ($sent['version'] ?? 0) > $transaction->version) {
+            return;
+        }
+
+        $this->store($key, ['fingerprint' => $fingerprint, 'version' => $transaction->version], self::SENT_DATA_CACHE_TTL);
+    }
+
+    /**
+     * @inheritDoc
+     */
+    public function search(int $spaceId, TransactionSearchCriteria $criteria): TransactionCollection
+    {
+        $this->logger->debug("Gateway: Searching transactions.", ['spaceId' => $spaceId]);
+
+        $query = EntityQueryBuilder::build(
+            $criteria->limit,
+            $criteria->sortField,
+            $criteria->sortOrder,
+            $criteria->filters,
+        );
+
+        try {
+            $results = $this->sdkProvider->getService(SdkTransactionService::class)->search($spaceId, $query);
+            return new TransactionCollection(...array_map([$this, 'mapToTransaction'], $results));
+        } catch (\Throwable $e) {
+            $this->logger->error("Gateway: Failed to search transactions.", ['exception' => $e]);
+            throw SdkProvider::wrapException(
+                $e,
+                TransactionException::class,
+                'search',
+                ['spaceId' => $spaceId],
+                'Unable to search transactions.',
+            );
+        }
+    }
+
+    /**
+     * The cache key for the fingerprint of the data last sent for a transaction.
+     */
+    private static function sentDataCacheKey(int $spaceId, int $transactionId): string
+    {
+        return "wallee:transaction:sent_data:{$spaceId}:{$transactionId}";
+    }
+
+    /**
+     * Updates an existing transaction, unless it was last sent exactly the same data.
+     *
+     * @param Transaction $transaction The transaction as just read.
+     * @param TransactionContext $context The transaction context.
+     * @return Transaction The updated transaction, or the given one if nothing was sent.
+     * @throws TransactionException If the update fails.
+     */
+    public function update(Transaction $transaction, TransactionContext $context): Transaction
+    {
+        $sdkTransactionPending = $this->mapToPending($context);
+        $fingerprint = self::fingerprint($sdkTransactionPending);
+
+        if (!$context->orderPlaced && $this->wasLastSent($context->spaceId, $transaction, $fingerprint)) {
+            $this->logger->debug("Gateway: Transaction data unchanged since it was last sent; skipping UPDATE.", ['id' => $transaction->id]);
+
+            return $transaction;
+        }
+
+        $this->logger->debug("Gateway: Preparing to UPDATE transaction.", ['id' => $transaction->id]);
+
+        $sdkTransactionPending->setId($transaction->id);
+        $sdkTransactionPending->setVersion($transaction->version);
+
+        // Dropped before sending: if the response is lost, it is unknown which data the
+        // transaction holds, and the next update must be sent.
+        $this->forget(self::sentDataCacheKey($context->spaceId, $transaction->id));
+
         try {
             $this->logger->debug("Gateway: Sending UPDATE request to SDK.");
-            $sdkTransaction = $this->transactionService->update($context->spaceId, $sdkTransactionPending);
+            $sdkTransaction = $this->sdkProvider->getService(SdkTransactionService::class)->update($context->spaceId, $sdkTransactionPending);
             $this->logger->debug("Gateway: Transaction updated successfully.", ['state' => (string) $sdkTransaction->getState()]);
 
-            return $this->mapToTransaction($sdkTransaction);
+            $updated = $this->mapToTransaction($sdkTransaction);
         } catch (\Throwable $e) {
             $this->logger->error("Gateway: Failed to update transaction.", ['exception' => $e]);
             $exception = SdkProvider::wrapException(
                 $e,
                 TransactionException::class,
                 'update',
-                ['spaceId' => $context->spaceId, 'transactionId' => $transactionId],
+                ['spaceId' => $context->spaceId, 'transactionId' => $transaction->id],
                 'Unable to update the transaction.',
             );
 
@@ -640,5 +707,68 @@ class TransactionGateway implements TransactionGatewayInterface
 
             throw $exception;
         }
+
+        $this->rememberSentData($context->spaceId, $updated, $fingerprint);
+
+        return $updated;
+    }
+
+    /**
+     * Replaces the line items of an AUTHORIZED transaction.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @param LineItemCollection $lineItems The complete new list of line items.
+     * @return TransactionLineItemVersion The resulting change, with its state.
+     * @throws TransactionException If the API rejects the change or cannot be reached.
+     */
+    public function updateLineItems(int $spaceId, int $transactionId, LineItemCollection $lineItems): TransactionLineItemVersion
+    {
+        $sdkVersionCreate = new SdkTransactionLineItemVersionCreate();
+        $sdkVersionCreate->setTransaction($transactionId);
+        $sdkVersionCreate->setLineItems(array_map($this->mapLineItem(...), $lineItems->all()));
+        // New for every call: for a known external ID the API returns the earlier version and
+        // ignores the line items sent, so going back to an earlier list would change nothing.
+        $sdkVersionCreate->setExternalId($transactionId . '-' . bin2hex(random_bytes(16)));
+
+        try {
+            $sdkVersion = $this->sdkProvider->getService(SdkTransactionLineItemVersionService::class)->create($spaceId, $sdkVersionCreate);
+
+            $failureReason = $sdkVersion->getFailureReason();
+
+            return new TransactionLineItemVersion(
+                id: (int)$sdkVersion->getId(),
+                linkedTransactionId: (int)$sdkVersion->getLinkedTransaction(),
+                state: LineItemVersionState::from((string)$sdkVersion->getState()),
+                amount: (float)$sdkVersion->getAmount(),
+                failureReason: $failureReason !== null ? $this->mapSdkFailureReason($failureReason) : null,
+            );
+        } catch (\Throwable $e) {
+            $this->logger->error("Gateway: Failed to change the transaction's line items.", [
+                'exception' => $e,
+                'transactionId' => $transactionId,
+                'spaceId' => $spaceId,
+            ]);
+            throw SdkProvider::wrapException(
+                $e,
+                TransactionException::class,
+                'create',
+                ['spaceId' => $spaceId, 'transactionId' => $transactionId],
+                'Unable to change the line items.',
+            );
+        }
+    }
+
+    /**
+     * Whether the transaction was last sent exactly this data.
+     *
+     * The version is not compared: showing the payment form raises it without changing
+     * the data.
+     */
+    private function wasLastSent(int $spaceId, Transaction $transaction, string $fingerprint): bool
+    {
+        $sent = $this->recall(self::sentDataCacheKey($spaceId, $transaction->id));
+
+        return is_array($sent) && ($sent['fingerprint'] ?? null) === $fingerprint;
     }
 }

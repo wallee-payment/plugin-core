@@ -11,12 +11,15 @@ enum State: string
     use ValidatesStateTransitions;
 
     /**
-     * Whether an in-progress capture should be blocked because a prior
-     * invoice for this transaction has not yet been resolved.
+     * Whether the shop should hold back a new capture request because of this invoice.
      *
-     * OPEN and OVERDUE both represent an unresolved invoice. PAID, CANCELED,
-     * DERECOGNIZED, and NOT_APPLICABLE are all resolved outcomes, after
-     * which a subsequent capture is safe to proceed.
+     * Every capture creates an invoice. While it is OPEN or OVERDUE, a capture has
+     * already gone through and its invoice is waiting for payment, so requesting another
+     * capture for the same order would capture twice. PAID, CANCELED, DERECOGNIZED and
+     * NOT_APPLICABLE are settled.
+     *
+     * This is a safeguard for the shop: the Wallee Portal itself does not
+     * refuse a capture because of an invoice.
      */
     public function blocksCapture(): bool
     {

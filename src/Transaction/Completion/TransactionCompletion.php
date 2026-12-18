@@ -19,6 +19,13 @@ class TransactionCompletion
     use JsonStringableTrait;
 
     /**
+     * @var string|null The capture's idempotency key: the `externalId` of the
+     *      {@see CaptureRequest} that created it. For a full capture, the API
+     *      generates one.
+     */
+    public ?string $externalId = null;
+
+    /**
      * @var LocalizedString|null The localized failure reason from the API.
      */
     public ?LocalizedString $failureReason = null;

@@ -11,18 +11,22 @@ use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Sdk\FailureReasonMapperTrait;
 use Wallee\PluginCore\Sdk\LabelMapperTrait;
+use Wallee\PluginCore\Sdk\LineItemMapperTrait;
 use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Transaction\Completion\CaptureRequest;
 use Wallee\PluginCore\Transaction\Completion\Exception\CompletionException;
 use Wallee\PluginCore\Transaction\Completion\State as StateEnum;
 use Wallee\PluginCore\Transaction\Completion\TransactionCompletion;
+use Wallee\PluginCore\Transaction\Completion\TransactionCompletionCollection;
 use Wallee\PluginCore\Transaction\Completion\TransactionCompletionGatewayInterface;
 use Wallee\PluginCore\Transaction\Void\State as VoidStateEnum;
 use Wallee\PluginCore\Transaction\Void\TransactionVoid;
+use Wallee\PluginCore\Transaction\Void\TransactionVoidCollection;
 use Wallee\Sdk\ApiException;
 use Wallee\Sdk\Model\CompletionLineItemCreate as SdkCompletionLineItemCreate;
 use Wallee\Sdk\Model\TransactionCompletion as SdkTransactionCompletion;
 use Wallee\Sdk\Model\TransactionCompletionRequest as SdkTransactionCompletionRequest;
+use Wallee\Sdk\Model\TransactionVoid as SdkTransactionVoid;
 use Wallee\Sdk\Service\TransactionCompletionService as SdkTransactionCompletionService;
 use Wallee\Sdk\Service\TransactionVoidService as SdkTransactionVoidService;
 
@@ -38,6 +42,7 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
     use DomainLoggerTrait;
     use FailureReasonMapperTrait;
     use LabelMapperTrait;
+    use LineItemMapperTrait;
 
     public function __construct(
         private readonly SdkProvider $sdkProvider,
@@ -167,6 +172,76 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
     }
 
     /**
+     * Finds all completions of a transaction.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @return TransactionCompletionCollection The completions, oldest first; empty when there are none.
+     * @throws CompletionException If the API request fails.
+     */
+    public function findByTransaction(int $spaceId, int $transactionId): TransactionCompletionCollection
+    {
+        try {
+            /** @var SdkTransactionCompletionService $service */
+            $service = $this->sdkProvider->getService(SdkTransactionCompletionService::class);
+
+            $query = EntityQueryBuilder::build(null, 'id', 'ASC', ['lineItemVersion.transaction.id' => $transactionId]);
+
+            return new TransactionCompletionCollection(
+                ...array_map($this->mapToTransactionCompletion(...), $service->search($spaceId, $query)),
+            );
+        } catch (\Throwable $e) {
+            $this->logger->error('Gateway: Failed to find completions of transaction.', [
+                'exception' => $e,
+                'transactionId' => $transactionId,
+                'spaceId' => $spaceId,
+            ]);
+            throw SdkProvider::wrapException(
+                $e,
+                CompletionException::class,
+                'search',
+                ['spaceId' => $spaceId, 'transactionId' => $transactionId],
+                'An error occurred while retrieving the completions.',
+            );
+        }
+    }
+
+    /**
+     * Finds all voids of a transaction.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @return TransactionVoidCollection The voids, oldest first; empty when there are none.
+     * @throws CompletionException If the API request fails.
+     */
+    public function findVoidsByTransaction(int $spaceId, int $transactionId): TransactionVoidCollection
+    {
+        try {
+            /** @var SdkTransactionVoidService $service */
+            $service = $this->sdkProvider->getService(SdkTransactionVoidService::class);
+
+            $query = EntityQueryBuilder::build(null, 'id', 'ASC', ['transaction.id' => $transactionId]);
+
+            return new TransactionVoidCollection(
+                ...array_map($this->mapToTransactionVoid(...), $service->search($spaceId, $query)),
+            );
+        } catch (\Throwable $e) {
+            $this->logger->error('Gateway: Failed to find voids of transaction.', [
+                'exception' => $e,
+                'transactionId' => $transactionId,
+                'spaceId' => $spaceId,
+            ]);
+            throw SdkProvider::wrapException(
+                $e,
+                CompletionException::class,
+                'search',
+                ['spaceId' => $spaceId, 'transactionId' => $transactionId],
+                'An error occurred while retrieving the voids.',
+            );
+        }
+    }
+
+    /**
      * Gets a completion by ID and throws if not found or failed.
      *
      * @param int $spaceId The space ID.
@@ -227,6 +302,7 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
         $completion = new TransactionCompletion();
 
         $completion->id = $sdkCompletion->getId();
+        $completion->externalId = $sdkCompletion->getExternalId();
         $completion->linkedTransactionId = $sdkCompletion->getLinkedTransaction();
         $completion->state = StateEnum::from($sdkCompletion->getState());
 
@@ -236,28 +312,38 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
         }
 
         if ($sdkCompletion->getLineItems()) {
-            $completion->lineItems = array_map(function ($sdkItem) {
-                $item = new \Wallee\PluginCore\LineItem\LineItem();
-                $item->uniqueId = $sdkItem->getUniqueId();
-                $item->sku = $sdkItem->getSku();
-                $item->name = $sdkItem->getName();
-                $item->quantity = $sdkItem->getQuantity();
-                $item->amountIncludingTax = $sdkItem->getAmountIncludingTax();
-                $item->unitPriceIncludingTax = $sdkItem->getUnitPriceIncludingTax();
-                $item->type = match ($sdkItem->getType()) {
-                    \Wallee\Sdk\Model\LineItemType::DISCOUNT => \Wallee\PluginCore\LineItem\LineItem::TYPE_DISCOUNT,
-                    \Wallee\Sdk\Model\LineItemType::SHIPPING => \Wallee\PluginCore\LineItem\LineItem::TYPE_SHIPPING,
-                    \Wallee\Sdk\Model\LineItemType::FEE => \Wallee\PluginCore\LineItem\LineItem::TYPE_FEE,
-                    default => \Wallee\PluginCore\LineItem\LineItem::TYPE_PRODUCT,
-                };
-                return $item;
-            }, $sdkCompletion->getLineItems());
+            $completion->lineItems = array_map([$this, 'mapToLineItem'], $sdkCompletion->getLineItems());
         }
 
         $completion->labels = $this->mapToLabels($sdkCompletion->getLabels());
 
         return $completion;
     }
+
+    /**
+     * Maps an SDK TransactionVoid to our domain TransactionVoid.
+     *
+     * @param SdkTransactionVoid $sdkVoid The SDK void object.
+     * @return TransactionVoid The domain void object.
+     */
+    private function mapToTransactionVoid(SdkTransactionVoid $sdkVoid): TransactionVoid
+    {
+        $void = new TransactionVoid();
+
+        $void->id = $sdkVoid->getId();
+        $void->linkedTransactionId = $sdkVoid->getLinkedTransaction();
+        $void->state = VoidStateEnum::from((string)$sdkVoid->getState());
+
+        $reason = $sdkVoid->getFailureReason();
+        if ($reason !== null) {
+            $void->failureReason = $this->mapSdkFailureReason($reason);
+        }
+
+        $void->labels = $this->mapToLabels($sdkVoid->getLabels());
+
+        return $void;
+    }
+
     /**
      * Voids an authorized transaction.
      *
@@ -272,17 +358,7 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
             /** @var SdkTransactionVoidService $service */
             $service = $this->sdkProvider->getService(SdkTransactionVoidService::class);
 
-            $sdkVoid = $service->voidOnline($spaceId, $transactionId);
-
-            $void = new TransactionVoid();
-            $void->state = VoidStateEnum::from((string)$sdkVoid->getState());
-
-            $reason = $sdkVoid->getFailureReason();
-            if ($reason !== null) {
-                $void->failureReason = $this->mapSdkFailureReason($reason);
-            }
-
-            return $void;
+            return $this->mapToTransactionVoid($service->voidOnline($spaceId, $transactionId));
         } catch (\Throwable $e) {
             $this->logger->error('Gateway: Failed to void transaction.', [
                 'exception' => $e,

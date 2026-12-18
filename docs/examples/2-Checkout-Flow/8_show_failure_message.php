@@ -55,6 +55,7 @@ try {
 $transactionService = new TransactionService(
     new TransactionGateway($sdkProvider, $logger, $settings),
     new LineItemConsistencyService($settings, $logger),
+    $settings,
     $logger,
 );
 

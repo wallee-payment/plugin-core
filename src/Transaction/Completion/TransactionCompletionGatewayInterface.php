@@ -6,6 +6,7 @@ namespace Wallee\PluginCore\Transaction\Completion;
 
 use Wallee\PluginCore\Transaction\Completion\Exception\CompletionException;
 use Wallee\PluginCore\Transaction\Void\TransactionVoid;
+use Wallee\PluginCore\Transaction\Void\TransactionVoidCollection;
 
 /**
  * Gateway interface for transaction completion operations.
@@ -39,6 +40,26 @@ interface TransactionCompletionGatewayInterface
      * @throws CompletionException If the API request fails (non-404).
      */
     public function find(int $spaceId, int $completionId): ?TransactionCompletion;
+
+    /**
+     * Finds all completions of a transaction.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @return TransactionCompletionCollection The completions, oldest first; empty when there are none.
+     * @throws CompletionException If the API request fails.
+     */
+    public function findByTransaction(int $spaceId, int $transactionId): TransactionCompletionCollection;
+
+    /**
+     * Finds all voids of a transaction.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @return TransactionVoidCollection The voids, oldest first; empty when there are none.
+     * @throws CompletionException If the API request fails.
+     */
+    public function findVoidsByTransaction(int $spaceId, int $transactionId): TransactionVoidCollection;
 
     /**
      * Gets a completion by ID and throws if not found or failed.

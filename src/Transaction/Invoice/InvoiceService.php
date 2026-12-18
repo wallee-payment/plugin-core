@@ -7,6 +7,8 @@ namespace Wallee\PluginCore\Transaction\Invoice;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareInterface;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 
 /**
  * Domain-facing service for reading transaction invoices.
@@ -18,9 +20,10 @@ use Wallee\PluginCore\Log\LoggerInterface;
  * exceptions that are already domain exceptions.
  */
 #[LogContext(domain: 'invoice')]
-class InvoiceService
+class InvoiceService implements RequestHeaderAwareInterface
 {
     use DomainLoggerTrait;
+    use RequestHeaderAwareTrait;
 
     /**
      * @param InvoiceGatewayInterface $invoiceGateway The gateway to delegate to.

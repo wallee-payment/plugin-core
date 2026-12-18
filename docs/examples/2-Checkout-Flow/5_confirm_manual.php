@@ -5,16 +5,12 @@ namespace MyPlugin\ExampleCheckoutImplementation;
 /**
  * Manual Server-Side Confirmation Example
  *
- * IMPORTANT: This flow is NOT needed for the standard integration modes.
- * When using the Payment Page, Iframe, or Lightbox, the transaction is
- * confirmed IMPLICITLY as soon as the customer interacts with the payment
- * widget — your code never confirms it.
+ * Confirms a transaction without showing a payment form, for example for MOTO /
+ * Admin Panel orders that a merchant creates on behalf of the customer. The
+ * other 5_confirm_*.php scripts confirm the same way and then start the payment.
  *
- * Call TransactionService::confirmTransaction() explicitly ONLY when the shop
- * confirms the transaction itself:
- *  - MOTO / Admin Panel orders, where a merchant creates the order on
- *    behalf of the customer and no payment widget is ever rendered.
- *  - Confirming at order placement, once the shop's order exists.
+ * Confirming alone does not charge the customer: without a payment form, apply
+ * the charge flow afterwards (see docs/2-Checkout-Flow/Charge.md).
  *
  * confirmTransaction() only confirms. A shop that has to send its final order
  * data first runs upsert() right before and checks that the returned transaction
@@ -56,7 +52,7 @@ echo "(Backend/MOTO flow — no payment widget involved.)\n";
 
 $gateway = new TransactionGateway($sdkProvider, $logger, $settings);
 $consistency = new LineItemConsistencyService($settings, $logger);
-$service = new TransactionService($gateway, $consistency, $logger);
+$service = new TransactionService($gateway, $consistency, $settings, $logger);
 
 try {
     // Confirms the PENDING transaction and returns it, read again afterwards. A transaction that is

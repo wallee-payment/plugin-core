@@ -11,8 +11,10 @@ use Wallee\PluginCore\Settings\Settings;
 use Wallee\PluginCore\Webhook\Exception\CommandException;
 use Wallee\Sdk\Service\DeliveryIndicationService;
 use Wallee\Sdk\Service\ManualTaskService;
+use Wallee\Sdk\Service\PaymentMethodConfigurationService;
 use Wallee\Sdk\Service\RefundService;
 use Wallee\Sdk\Service\TokenService;
+use Wallee\Sdk\Service\TokenVersionService;
 use Wallee\Sdk\Service\TransactionCompletionService;
 use Wallee\Sdk\Service\TransactionInvoiceService;
 use Wallee\Sdk\Service\TransactionService;
@@ -43,10 +45,18 @@ class DefaultStateFetcher implements StateFetcherInterface
      * @param Request $request The incoming request object.
      * @param int $entityId The ID of the entity.
      * @return string The resolved state.
+     * @throws \InvalidArgumentException If the webhook comes from a space this shop does not use.
      * @throws \Exception If the state cannot be fetched or validation fails.
      */
     public function fetchState(Request $request, int $entityId): string
     {
+        // A valid signature proves who sent the webhook, not that it is about this shop:
+        // the webhooks of every other space are correctly signed too.
+        $spaceId = (int) $request->get('spaceId');
+        if (!$this->isConfiguredSpace($spaceId)) {
+            throw new \InvalidArgumentException("The webhook comes from space $spaceId, which this shop does not use.");
+        }
+
         // Resolve signature header to determine if state is securely signed.
         $signatureHeader = $request->getHeader('x-signature', );
 
@@ -90,6 +100,7 @@ class DefaultStateFetcher implements StateFetcherInterface
             try {
                 return $this->fetchStateFromApi(
                     $serviceClass,
+                    $spaceId,
                     $entityId,
                 );
             } catch (\Exception $e) {
@@ -111,15 +122,16 @@ class DefaultStateFetcher implements StateFetcherInterface
      * Helper to dynamically fetch the remote state from the Wallee Portal API.
      *
      * @param class-string<object> $serviceClass The SDK service class name.
+     * @param int $spaceId The space the entity belongs to.
      * @param int $entityId The ID of the entity.
      * @return string The resolved remote state.
      */
-    private function fetchStateFromApi(string $serviceClass, int $entityId): string
+    private function fetchStateFromApi(string $serviceClass, int $spaceId, int $entityId): string
     {
         // Instantiate the service dynamically and perform the read operation.
         $service = $this->sdkProvider->getService($serviceClass, );
         $result = $service->read(
-            $this->settings->getSpaceId(),
+            $spaceId,
             $entityId,
         );
 
@@ -138,8 +150,10 @@ class DefaultStateFetcher implements StateFetcherInterface
         return match ($technicalName) {
             'DeliveryIndication' => DeliveryIndicationService::class,
             'ManualTask' => ManualTaskService::class,
+            'PaymentMethodConfiguration' => PaymentMethodConfigurationService::class,
             'Refund' => RefundService::class,
             'Token' => TokenService::class,
+            'TokenVersion' => TokenVersionService::class,
             'Transaction' => TransactionService::class,
             'TransactionCompletion' => TransactionCompletionService::class,
             'TransactionInvoice' => TransactionInvoiceService::class,
@@ -149,5 +163,19 @@ class DefaultStateFetcher implements StateFetcherInterface
                 new LocalizedString('Legacy state fetching not supported for this entity type.'),
             ),
         };
+    }
+
+    /**
+     * Whether the shop uses the space a webhook comes from.
+     *
+     * Override it when the shop uses several spaces, such as one per website: accept each of
+     * them, or the webhooks of the others are ignored.
+     *
+     * @param int $spaceId The space ID in the webhook's payload.
+     * @return bool True to process the webhook, false to ignore it.
+     */
+    protected function isConfiguredSpace(int $spaceId): bool
+    {
+        return $spaceId === $this->settings->getSpaceId();
     }
 }

@@ -26,7 +26,7 @@ class TransactionActionResolverTest extends TestCase
     {
         return [
             'AUTHORIZED authorizes the order' => [TransactionState::AUTHORIZED, LifecycleAction::AUTHORIZE],
-            'COMPLETED fulfills the order' => [TransactionState::COMPLETED, LifecycleAction::FULFILL],
+            'COMPLETED waits for the delivery decision' => [TransactionState::COMPLETED, LifecycleAction::IGNORE],
             'FULFILL fulfills the order' => [TransactionState::FULFILL, LifecycleAction::FULFILL],
             'FAILED cancels the order' => [TransactionState::FAILED, LifecycleAction::CANCEL_ORDER],
             'VOIDED cancels the order' => [TransactionState::VOIDED, LifecycleAction::CANCEL_ORDER],

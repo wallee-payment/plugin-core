@@ -1,6 +1,6 @@
 # Delivery Indication
 
-After a payment is captured, the Wallee Portal may raise a **delivery indication**: a request for the merchant to decide whether the order is safe to ship. Until it is decided, the order is effectively held for review — this is the mechanism behind an order sitting in a "payment review" state.
+After each capture, the Wallee Portal raises a **delivery indication**: whether the order is safe to ship. It is usually decided right away. When it is left for review, the merchant decides, and until then the order is effectively held for review — this is the mechanism behind an order sitting in a "payment review" state.
 
 `DeliveryIndicationService` lets a plugin read an indication and record that decision.
 
@@ -30,7 +30,7 @@ Each method returns the indication as it stands after the call, so there is no n
 Plugins usually store the transaction ID against the order, not the indication ID — the Wallee Portal assigns that. `findByTransaction()` bridges that gap:
 
 ```php
-// null when the payment is not captured, or was never selected for review.
+// null when the payment is not captured yet.
 $indication = $indicationService->findByTransaction($spaceId, $transactionId);
 
 $indication?->isDecisionPending(); // then markAsSuitable() / markAsNotSuitable()
@@ -38,9 +38,9 @@ $indication?->isDecisionPending(); // then markAsSuitable() / markAsNotSuitable(
 
 👉 **See this in action:** [delivery_indication.php](../examples/2-Checkout-Flow/delivery_indication.php)
 
-A transaction has at most one delivery indication, so this returns a single indication rather than a collection.
+Each capture raises its own delivery indication, so a transaction captured more than once has several. This returns the newest one, which belongs to the latest capture and decides whether the order may be delivered.
 
-**The return type is nullable, and `null` is not an error.** Most transactions never get an indication at all — one is only raised for a captured payment the Wallee Portal decides to hold for review — so an empty result is the common path and is reported as `null` rather than as an exception. You do not need a `try`/`catch` to handle "this order has nothing to review"; reserve that for genuine failures such as an unreachable API.
+**The return type is nullable, and `null` is not an error.** A transaction gets an indication only once its payment is captured, so before that the result is `null` rather than an exception. You do not need a `try`/`catch` to handle "this order has nothing to review yet"; reserve that for genuine failures such as an unreachable API.
 
 ### Parameter order
 

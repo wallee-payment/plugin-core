@@ -8,6 +8,7 @@ use Wallee\PluginCore\Address\Address;
 use Wallee\PluginCore\Customer\CompanyDetails;
 use Wallee\PluginCore\Customer\Gender;
 use Wallee\PluginCore\Customer\PersonalDetails;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\Localization\LocalizedString;
 use Wallee\PluginCore\Transaction\State as StateEnum;
 use Wallee\PluginCore\Transaction\Transaction;
@@ -118,7 +119,9 @@ trait TransactionMapperTrait
             $domain->metaData[(string) $key] = (string) $value;
         }
         $domain->customerId = $sdkTransaction->getCustomerId();
-        $domain->currency = $sdkTransaction->getCurrency();
+        $domain->language = $sdkTransaction->getLanguage();
+        $currency = $sdkTransaction->getCurrency();
+        $domain->currency = $currency !== null ? new CurrencyCode($currency) : null;
 
         $domain->authorizedAmount = $sdkTransaction->getAuthorizationAmount();
         $domain->refundedAmount = $sdkTransaction->getRefundedAmount();

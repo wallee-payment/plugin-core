@@ -44,7 +44,7 @@ $transactionGateway = new TransactionGateway($sdkProvider, $logger, $settings);
 $recurringGateway = new RecurringTransactionGateway($sdkProvider, $logger);
 $consistencyService = new LineItemConsistencyService($settings, $logger);
 
-$transactionService = new TransactionService($transactionGateway, $consistencyService, $logger);
+$transactionService = new TransactionService($transactionGateway, $consistencyService, $settings, $logger);
 $tokenService = new TokenService(new TokenGateway($sdkProvider, $logger), $logger);
 
 $recurringService = new RecurringTransactionService(
@@ -57,16 +57,10 @@ echo "Attempting to Process Recurring Payment for Transaction ID: $transactionId
 
 // Execute the recurring payment processing.
 try {
-    // Check if token exists. If not, manually create it using TokenService.
-    // createTokenForTransaction now throws a TokenException on failure (with a
-    // localized reason) instead of silently returning null.
+    // The renewal is charged with the original transaction's own token, which exists only when
+    // the transaction was created with a tokenization mode, such as FORCE_CREATION. Without it,
+    // processRecurringPayment() below throws a MissingTokenException.
     $originalTransaction = $transactionService->getTransaction((int)$spaceId, $transactionId);
-    if ($originalTransaction->token === null) {
-        echo "No token found on transaction $transactionId. Attempting to create one manually via TokenService...\n";
-        $token = $tokenService->createTokenForTransaction((int)$spaceId, $transactionId);
-        $originalTransaction->token = $token;
-        echo "Successfully created token {$token->id}.\n";
-    }
 
     // A token carries two customer fields, and they answer different questions.
     // customerId is the shop's own customer reference, round-tripped through the

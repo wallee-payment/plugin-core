@@ -4,10 +4,12 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Transaction\Invoice;
 
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareInterface;
+
 /**
  * Read-only gateway for transaction invoices.
  */
-interface InvoiceGatewayInterface
+interface InvoiceGatewayInterface extends RequestHeaderAwareInterface
 {
     /**
      * Finds a transaction invoice by ID.

@@ -15,6 +15,7 @@ use Wallee\PluginCore\Webhook\Listener\WebhookListenerInterface;
 use Wallee\PluginCore\Webhook\Listener\WebhookListenerRegistry;
 use Wallee\PluginCore\Webhook\StateFetcherInterface;
 use Wallee\PluginCore\Webhook\StateValidator;
+use Wallee\PluginCore\Webhook\WebhookContext;
 use Wallee\PluginCore\Webhook\WebhookLifecycleHandler;
 use Wallee\PluginCore\Webhook\WebhookProcessor;
 
@@ -27,6 +28,17 @@ class WebhookProcessorTest extends TestCase
     private Request $requestMock;
     private StateFetcherInterface $stateFetcherMock;
     private StateValidator $validatorMock;
+
+    /**
+     * @return array<string, array{0: bool, 1: int}>
+     */
+    public static function notifyEveryChangeSettings(): array
+    {
+        return [
+            'notifies on every change' => [true, 1],
+            'notifies on state changes only' => [false, 0],
+        ];
+    }
 
     protected function setUp(): void
     {
@@ -44,6 +56,59 @@ class WebhookProcessorTest extends TestCase
             $this->stateFetcherMock,
             $this->loggerMock,
         );
+    }
+
+    /**
+     * Uses the real state rules: an order held for a manual check must hear
+     * about the merchant's approval.
+     */
+    public function testApprovalAfterAManualCheckRunsItsCommand(): void
+    {
+        $this->stateFetcherMock->method('fetchState')->willReturn('SUITABLE');
+        $this->lifecycleHandlerMock->method('getLastProcessedState')->willReturn('MANUAL_CHECK_REQUIRED');
+        $this->lifecycleHandlerMock->method('preProcess')->willReturn(true);
+
+        $command = $this->createMock(WebhookCommandInterface::class);
+        $command->expects($this->once())->method('execute');
+        $listener = $this->createMock(WebhookListenerInterface::class);
+        $listener->method('getCommand')->willReturn($command);
+        $this->registryMock->method('findListener')
+            ->with(WebhookListener::DELIVERY_INDICATION, 'SUITABLE')
+            ->willReturn($listener);
+
+        $this->requestMock->method('get')->willReturnMap([
+            ['listenerEntityTechnicalName', null, 'DeliveryIndication'],
+            ['entityId', null, 123],
+            ['spaceId', null, 405],
+        ]);
+
+        (new WebhookProcessor(
+            $this->registryMock,
+            new StateValidator(),
+            $this->lifecycleHandlerMock,
+            $this->stateFetcherMock,
+            $this->loggerMock,
+        ))->process($this->requestMock);
+    }
+
+    public function testAWebhookTheStateFetcherRejectsIsIgnoredWithoutARetry(): void
+    {
+        $this->requestMock->method('get')->willReturnMap([
+            ['listenerEntityTechnicalName', null, 'Transaction'],
+            ['entityId', null, 123],
+            ['spaceId', null, 999],
+        ]);
+        $this->stateFetcherMock->method('fetchState')->willThrowException(new \InvalidArgumentException('The webhook comes from space 999.'));
+
+        // Nothing is looked up or processed, and no exception asks for another delivery.
+        $this->lifecycleHandlerMock->expects($this->never())->method($this->anything());
+        $this->loggerMock->expects($this->once())
+            ->method('warning')
+            ->with($this->stringContains('Webhook validation failed.'), $this->callback(
+                static fn (array $context): bool => $context['spaceId'] === 999 && $context['reason'] === 'The webhook comes from space 999.',
+            ));
+
+        $this->processor->process($this->requestMock);
     }
 
     public function testExecutesAllIntermediateCommandsOnCatchUp(): void
@@ -295,5 +360,54 @@ class WebhookProcessorTest extends TestCase
         $this->assertArrayNotHasKey('exception', $context);
         $this->assertSame(123, $context['entityId']);
         $this->assertSame(405, $context['spaceId']);
+    }
+
+    /**
+     * A payment method that is edited while it stays active is reported with the same state
+     * again. Only an entity registered to notify on every change may run its listener then.
+     *
+     * @dataProvider notifyEveryChangeSettings
+     */
+    public function testRunsTheListenerForAnUnchangedStateOnlyWhenNotifyingOnEveryChange(
+        bool $notifyEveryChange,
+        int $expectedRuns,
+    ): void {
+        $command = $this->createMock(WebhookCommandInterface::class);
+        $command->expects($this->exactly($expectedRuns))->method('execute');
+        $listener = $this->createMock(WebhookListenerInterface::class);
+        $listener->method('getCommand')->willReturn($command);
+
+        $registry = new WebhookListenerRegistry();
+        $registry->addListener(WebhookListener::PAYMENT_METHOD_CONFIGURATION, 'ACTIVE', $listener);
+        $registry->setNotifyEveryChange(WebhookListener::PAYMENT_METHOD_CONFIGURATION, $notifyEveryChange);
+
+        $this->stateFetcherMock->method('fetchState')->willReturn('ACTIVE');
+        $this->lifecycleHandlerMock->method('getLastProcessedState')->willReturn('ACTIVE');
+        $this->lifecycleHandlerMock->expects($this->exactly($expectedRuns))
+            ->method('preProcess')
+            ->with(
+                WebhookListener::PAYMENT_METHOD_CONFIGURATION,
+                $this->callback(
+                    fn (WebhookContext $context): bool => $context->remoteState === 'ACTIVE'
+                        && $context->lastProcessedState === 'ACTIVE',
+                ),
+            )
+            ->willReturn(true);
+        $this->lifecycleHandlerMock->expects($this->exactly($expectedRuns))->method('postProcess');
+
+        $this->requestMock->method('get')->willReturnMap([
+            ['listenerEntityTechnicalName', null, 'PaymentMethodConfiguration'],
+            ['entityId', null, 123],
+            ['spaceId', null, 405],
+        ]);
+
+        $processor = new WebhookProcessor(
+            $registry,
+            new StateValidator(),
+            $this->lifecycleHandlerMock,
+            $this->stateFetcherMock,
+            $this->loggerMock,
+        );
+        $processor->process($this->requestMock);
     }
 }

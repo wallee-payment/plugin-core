@@ -18,10 +18,10 @@ enum State: string
             ],
             'transitions' => [
                 self::PENDING->value => [self::NOT_SUITABLE->value, self::MANUAL_CHECK_REQUIRED->value, self::SUITABLE->value],
+                self::MANUAL_CHECK_REQUIRED->value => [self::NOT_SUITABLE->value, self::SUITABLE->value],
             ],
             'final' => [
                 self::NOT_SUITABLE->value,
-                self::MANUAL_CHECK_REQUIRED->value,
                 self::SUITABLE->value,
             ],
             'any_to' => [

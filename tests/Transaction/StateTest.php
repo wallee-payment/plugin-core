@@ -51,6 +51,25 @@ class StateTest extends TestCase
     /**
      * @return array<string, array{0: State, 1: bool}>
      */
+    public static function allowsRefundProvider(): array
+    {
+        return [
+            'CREATE does not allow a refund' => [State::CREATE, false],
+            'PENDING does not allow a refund' => [State::PENDING, false],
+            'CONFIRMED does not allow a refund' => [State::CONFIRMED, false],
+            'PROCESSING does not allow a refund' => [State::PROCESSING, false],
+            'FAILED does not allow a refund' => [State::FAILED, false],
+            'AUTHORIZED does not allow a refund' => [State::AUTHORIZED, false],
+            'VOIDED does not allow a refund' => [State::VOIDED, false],
+            'COMPLETED allows a refund' => [State::COMPLETED, true],
+            'FULFILL allows a refund' => [State::FULFILL, true],
+            'DECLINE allows a refund' => [State::DECLINE, true],
+        ];
+    }
+
+    /**
+     * @return array<string, array{0: State, 1: bool}>
+     */
     public static function isInvoiceDownloadAllowedProvider(): array
     {
         return [
@@ -114,6 +133,12 @@ class StateTest extends TestCase
     public function testAllowsInvoiceManipulation(State $state, bool $expected): void
     {
         $this->assertSame($expected, $state->allowsInvoiceManipulation());
+    }
+
+    #[DataProvider('allowsRefundProvider')]
+    public function testAllowsRefund(State $state, bool $expected): void
+    {
+        $this->assertSame($expected, $state->allowsRefund());
     }
 
     public function testGetPaidLikeValues(): void

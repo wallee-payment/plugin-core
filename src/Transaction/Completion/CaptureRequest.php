@@ -27,10 +27,9 @@ final class CaptureRequest
      * @param bool $isFinal Whether this is the final capture for the
      *        transaction. Once a final capture is issued, no further
      *        captures can be made against the transaction. Defaults to true.
-     *        Passing false signals that more may follow, but does not by
-     *        itself guarantee a further capture will be accepted: a capture
-     *        moves the transaction out of AUTHORIZED, and the API rejects a
-     *        capture against a transaction that is no longer authorized.
+     *        Passing false asks to keep the rest capturable, but most payment
+     *        methods allow only one capture: there, every capture is final,
+     *        and what it leaves out can no longer be captured.
      * @param string|null $externalId The idempotency key for this capture,
      *        1-100 characters. **Required for a partial capture** (i.e.
      *        whenever $lineItems is non-empty); optional and unused for a

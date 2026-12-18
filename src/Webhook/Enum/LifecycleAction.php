@@ -17,10 +17,13 @@ enum LifecycleAction
     /** Payment is authorized; the shop should send the order confirmation. */
     case AUTHORIZE;
 
-    /** Payment failed or was voided; the shop should cancel the order. */
+    /**
+     * The order must not be delivered: the payment failed, was voided, or was declined
+     * after the capture. The shop should cancel the order.
+     */
     case CANCEL_ORDER;
 
-    /** Payment is completed/fulfilled; the shop should generate the invoice. */
+    /** The payment is captured and the order may be delivered; the shop should generate the invoice and ship. */
     case FULFILL;
 
     /** A tracking-only or intermediate state; no shop action is needed. */

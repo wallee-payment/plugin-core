@@ -69,7 +69,7 @@ See [fetch_invoice.php](../examples/3-Post-Payment/fetch_invoice.php) for a work
 
 ## Used by Refunds
 
-`RefundService` checks refunds against what is left on the transaction, and `getRefundableLineItems()` returns it, so callers never have to reason about invoices directly. What is left is the first of:
+`RefundService` checks refunds against what is left on the transaction, and `getRefundableAmount()` and `getRefundableLineItems()` return it, so callers never have to reason about invoices directly. What is left is the first of:
 
 1. the line items after the latest refund that has not failed (pending ones included);
 2. the line items of the transaction's invoice that is not canceled, which after a partial capture holds only what was captured;

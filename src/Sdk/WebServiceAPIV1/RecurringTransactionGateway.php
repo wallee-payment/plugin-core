@@ -9,6 +9,7 @@ use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\TransactionMapperTrait;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 use Wallee\PluginCore\Transaction\Exception\TransactionException;
 use Wallee\PluginCore\Transaction\RecurringTransactionGatewayInterface;
 use Wallee\PluginCore\Transaction\Transaction;
@@ -23,12 +24,8 @@ use Wallee\Sdk\Service\TransactionService as SdkTransactionService;
 class RecurringTransactionGateway implements RecurringTransactionGatewayInterface
 {
     use DomainLoggerTrait;
+    use RequestHeaderAwareTrait;
     use TransactionMapperTrait;
-
-    /**
-     * @var SdkTransactionService The SDK transaction service.
-     */
-    private SdkTransactionService $transactionService;
 
     /**
      * RecurringTransactionGateway constructor.
@@ -37,11 +34,10 @@ class RecurringTransactionGateway implements RecurringTransactionGatewayInterfac
      * @param LoggerInterface $logger The logger instance.
      */
     public function __construct(
-        private readonly SdkProvider $sdkProvider,
+        private SdkProvider $sdkProvider,
         LoggerInterface $logger,
     ) {
         $this->initializeLogger($logger);
-        $this->transactionService = $this->sdkProvider->getService(SdkTransactionService::class);
     }
 
     /**
@@ -60,7 +56,7 @@ class RecurringTransactionGateway implements RecurringTransactionGatewayInterfac
         ]);
 
         try {
-            $sdkTransaction = $this->transactionService->processWithoutUserInteraction($spaceId, $transactionId);
+            $sdkTransaction = $this->sdkProvider->getService(SdkTransactionService::class)->processWithoutUserInteraction($spaceId, $transactionId);
             $this->logger->debug("Recurring payment processed successfully.", [
                 'transactionId' => $transactionId,
                 'spaceId' => $spaceId,

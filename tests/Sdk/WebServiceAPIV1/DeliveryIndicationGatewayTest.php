@@ -18,6 +18,7 @@ use Wallee\Sdk\Model\DeliveryIndicationState as SdkDeliveryIndicationState;
 use Wallee\Sdk\Model\EntityQuery as SdkEntityQuery;
 use Wallee\Sdk\Model\EntityQueryFilter as SdkEntityQueryFilter;
 use Wallee\Sdk\Model\EntityQueryFilterType as SdkEntityQueryFilterType;
+use Wallee\Sdk\Model\EntityQueryOrderByType as SdkEntityQueryOrderByType;
 use Wallee\Sdk\Service\DeliveryIndicationService as SdkDeliveryIndicationService;
 
 class DeliveryIndicationGatewayTest extends TestCase
@@ -197,6 +198,12 @@ class DeliveryIndicationGatewayTest extends TestCase
                     $this->assertSame(SdkCriteriaOperator::EQUALS, $filter->getOperator());
                     $this->assertSame('transaction.id', $filter->getFieldName());
                     $this->assertSame(self::TRANSACTION_ID, $filter->getValue());
+
+                    // The newest indication belongs to the latest capture.
+                    $orderBys = $query->getOrderBys();
+                    $this->assertCount(1, $orderBys);
+                    $this->assertSame('id', $orderBys[0]->getFieldName());
+                    $this->assertSame(SdkEntityQueryOrderByType::DESC, $orderBys[0]->getSorting());
 
                     return true;
                 }),

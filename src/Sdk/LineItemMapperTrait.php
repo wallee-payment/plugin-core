@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Wallee\PluginCore\Sdk;
 
 use Wallee\PluginCore\LineItem\LineItem;
+use Wallee\PluginCore\Tax\Tax;
 use Wallee\Sdk\Model\LineItem as SdkLineItem;
 use Wallee\Sdk\Model\LineItemType as SdkLineItemType;
 
@@ -24,7 +25,8 @@ trait LineItemMapperTrait
     {
         $item = new LineItem();
         $item->uniqueId = $sdkItem->getUniqueId();
-        $item->sku = $sdkItem->getSku();
+        // Optional in the API: items created outside PluginCore may have none.
+        $item->sku = $sdkItem->getSku() ?? '';
         $item->name = $sdkItem->getName();
         $item->quantity = $sdkItem->getQuantity();
         $item->amountIncludingTax = $sdkItem->getAmountIncludingTax();
@@ -36,6 +38,11 @@ trait LineItemMapperTrait
             SdkLineItemType::FEE => LineItem::TYPE_FEE,
             default => LineItem::TYPE_PRODUCT,
         };
+        foreach ($sdkItem->getTaxes() ?? [] as $sdkTax) {
+            // A missing title must not make the transaction unreadable.
+            $title = (string) $sdkTax->getTitle();
+            $item->addTax(new Tax(mb_strlen($title) < 2 ? 'Tax' : $title, (float) $sdkTax->getRate()));
+        }
 
         return $item;
     }

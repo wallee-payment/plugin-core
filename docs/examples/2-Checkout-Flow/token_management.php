@@ -42,7 +42,7 @@ try {
 $tokenService = new TokenService(new TokenGateway($sdkProvider, $logger), $logger);
 
 try {
-    // Only succeeds when the transaction was created with a TokenizationMode.
+    // Creates the token, or returns the one created for this transaction before.
     $token = $tokenService->createTokenForTransaction((int)$spaceId, $transactionId);
 
     echo "Token {$token->id}: state {$token->state->value}" . PHP_EOL;

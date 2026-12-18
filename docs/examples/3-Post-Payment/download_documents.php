@@ -123,7 +123,7 @@ try {
     // Initialize services required for RefundService finding
     $transactionGateway = new TransactionGateway($sdkProvider, $logger, $settings);
     $consistencyService = new LineItemConsistencyService($settings, $logger);
-    $transactionService = new TransactionService($transactionGateway, $consistencyService, $logger);
+    $transactionService = new TransactionService($transactionGateway, $consistencyService, $settings, $logger);
     $refundGateway = new RefundGateway($sdkProvider, $logger);
     $invoiceService = new InvoiceService(new InvoiceGateway($sdkProvider, $logger), $logger);
 

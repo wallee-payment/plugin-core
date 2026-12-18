@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Settings;
 
-use Wallee\PluginCore\LineItem\RoundingStrategy;
-
 /**
  * Default base class for Settings Providers.
  * Provides default implementations for all optional settings.
@@ -40,17 +38,17 @@ abstract class DefaultSettingsProvider implements SettingsProviderInterface
         return null;
     }
 
-    public function getLineItemRoundingStrategy(): ?RoundingStrategy
-    {
-        // Return null to let the Settings class default to BY_LINE_ITEM
-        return null;
-    }
-
     // --- OPTIONAL: Defaults provided below ---
 
     public function getLogLevel(): ?string
     {
         // Return null to let the Settings class default to 'INFO'
+        return null;
+    }
+
+    public function getPrivacyModeEnabled(): ?bool
+    {
+        // Return null to let the Settings class default to FALSE
         return null;
     }
 

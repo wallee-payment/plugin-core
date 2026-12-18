@@ -7,12 +7,14 @@ namespace Wallee\PluginCore\Transaction;
 use Wallee\PluginCore\Address\Address;
 use Wallee\PluginCore\Customer\CompanyDetails;
 use Wallee\PluginCore\Customer\PersonalDetails;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\SharedKernel\JsonStringableTrait;
 use Wallee\PluginCore\SharedKernel\StringSanitizer;
 use Wallee\PluginCore\SharedKernel\Url;
 use Wallee\PluginCore\Token\Token;
 use Wallee\PluginCore\Token\TokenizationMode as TokenizationModeEnum;
+use Wallee\PluginCore\Transaction\Exception\TransactionException;
 
 /**
  * The standardized input required to create a transaction.
@@ -28,7 +30,15 @@ class TransactionContext
      * @var array<int>
      */
     public array $allowedPaymentMethodConfigurations = [];
-    public bool $autoConfirmationEnabled = true;
+
+    /**
+     * Whether the Wallee Portal confirms the transaction by itself, for example
+     * as soon as the customer opens the payment page. Off by default, because only the shop
+     * knows when the order is final; it confirms with {@see TransactionService::confirmTransaction()}.
+     * Set it to true if your plugin should not confirm: that call is then not needed.
+     * Only used when the transaction is created; an update does not change it.
+     */
+    public bool $autoConfirmationEnabled = false;
 
     // --- Data ---
     public Address $billingAddress;
@@ -37,7 +47,7 @@ class TransactionContext
     public bool $chargeRetryEnabled = true;
 
     // --- Settings ---
-    public string $currencyCode; // ISO 4217 (e.g., 'EUR')
+    public CurrencyCode $currencyCode;
 
     /**
      * Your shop's own ID for a customer with an account. Saved payment methods
@@ -76,6 +86,14 @@ class TransactionContext
      * @var array<string, mixed>
      */
     public array $metaData = [];
+
+    /**
+     * Set to true on the context you send right before confirming the transaction, when
+     * the customer places the order. This update is always sent, even if its data seems
+     * unchanged. With privacy mode on, every other create and update carries each
+     * address's country and no other personal data; this one carries the full data.
+     */
+    public bool $orderPlaced = false;
     public ?Address $shippingAddress = null;
     public ?CompanyDetails $shippingCompanyDetails = null;
     public ?string $shippingMethod = null;
@@ -106,6 +124,7 @@ class TransactionContext
      *
      * @param Transaction $transaction
      * @return self
+     * @throws TransactionException If the transaction reports no currency.
      */
     public static function fromTransaction(Transaction $transaction): self
     {
@@ -116,8 +135,7 @@ class TransactionContext
 
         // Carried over as is: null when the original transaction had no customer.
         $context->customerId = $transaction->customerId;
-        // Fallback for currency if missing (though it should be present now)
-        $context->currencyCode = $transaction->currency ?? 'EUR';
+        $context->currencyCode = $transaction->requireCurrency();
 
         $context->token = $transaction->token;
         $context->billingAddress = $transaction->billingAddress;
@@ -129,8 +147,8 @@ class TransactionContext
         $context->lineItems = new LineItemCollection(...$transaction->lineItems);
         $context->metaData = $transaction->metaData;
 
-        // Default language if not present in Transaction
-        $context->language = 'en-US';
+        // The customer's emails and documents for the renewal use the original's language.
+        $context->language = $transaction->language ?? 'en-US';
 
         // Missing required fields like successUrl/failedUrl need defaults or to be set by caller.
         $context->successUrl = new Url('http://localhost/success');
@@ -142,15 +160,14 @@ class TransactionContext
 
     /**
      * Normalizes this context in place to satisfy gateway field constraints:
-     * truncates `shippingMethod` to the gateway's maximum length.
+     * removes invisible characters and line breaks from `shippingMethod` and
+     * truncates it to the gateway's maximum length.
      *
-     * Call this after populating the context and before handing it to a
-     * gateway, so oversized shop data never reaches the API.
+     * Called when the transaction is created, so shop data the API would
+     * reject never reaches it.
      */
     public function sanitize(): void
     {
-        if ($this->shippingMethod !== null) {
-            $this->shippingMethod = StringSanitizer::truncate($this->shippingMethod, 200);
-        }
+        $this->shippingMethod = StringSanitizer::clean($this->shippingMethod, 200);
     }
 }

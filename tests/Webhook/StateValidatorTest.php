@@ -21,6 +21,10 @@ class StateValidatorTest extends TestCase
         return [
             'delivery: valid initial state is PENDING' => [WebhookListener::DELIVERY_INDICATION, null, 'PENDING', ['PENDING']],
             'delivery: valid: PENDING to SUITABLE' => [WebhookListener::DELIVERY_INDICATION, 'PENDING', 'SUITABLE', ['SUITABLE']],
+            'delivery: valid: PENDING to MANUAL_CHECK_REQUIRED' => [WebhookListener::DELIVERY_INDICATION, 'PENDING', 'MANUAL_CHECK_REQUIRED', ['MANUAL_CHECK_REQUIRED']],
+            'delivery: valid: MANUAL_CHECK_REQUIRED to SUITABLE' => [WebhookListener::DELIVERY_INDICATION, 'MANUAL_CHECK_REQUIRED', 'SUITABLE', ['SUITABLE']],
+            'delivery: valid: MANUAL_CHECK_REQUIRED to NOT_SUITABLE' => [WebhookListener::DELIVERY_INDICATION, 'MANUAL_CHECK_REQUIRED', 'NOT_SUITABLE', ['NOT_SUITABLE']],
+            'delivery: invalid: MANUAL_CHECK_REQUIRED to PENDING' => [WebhookListener::DELIVERY_INDICATION, 'MANUAL_CHECK_REQUIRED', 'PENDING', null],
             'delivery: invalid: SUITABLE to PENDING' => [WebhookListener::DELIVERY_INDICATION, 'SUITABLE', 'PENDING', null],
             'delivery: final to same final is valid (NOT_SUITABLE)' => [WebhookListener::DELIVERY_INDICATION, 'NOT_SUITABLE', 'NOT_SUITABLE', []],
         ];
@@ -155,6 +159,10 @@ class StateValidatorTest extends TestCase
             'final to same final is valid (VOIDED)' => [WebhookListener::TRANSACTION, 'VOIDED', 'VOIDED', []],
             'final to non-final is invalid (FAILED)' => [WebhookListener::TRANSACTION, 'FAILED', 'PENDING', null],
             'final to non-final is invalid (FULFILL)' => [WebhookListener::TRANSACTION, 'FULFILL', 'COMPLETED', null],
+            'valid: COMPLETED to DECLINE' => [WebhookListener::TRANSACTION, 'COMPLETED', 'DECLINE', ['DECLINE']],
+            'gap: AUTHORIZED to DECLINE catches up COMPLETED' => [WebhookListener::TRANSACTION, 'AUTHORIZED', 'DECLINE', ['COMPLETED', 'DECLINE']],
+            'gap: PROCESSING to DECLINE catches up AUTHORIZED and COMPLETED' => [WebhookListener::TRANSACTION, 'PROCESSING', 'DECLINE', ['AUTHORIZED', 'COMPLETED', 'DECLINE']],
+            'final to other final is invalid (FULFILL to DECLINE)' => [WebhookListener::TRANSACTION, 'FULFILL', 'DECLINE', null],
         ];
     }
 
