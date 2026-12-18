@@ -69,9 +69,9 @@ enum State: string
      * Whether a completion — a capture or a void — can be attempted on a transaction
      * in this state.
      *
-     * Only an AUTHORIZED transaction can be completed; the API rejects a completion
-     * against any other state. Accepting a capture moves the transaction out of
-     * AUTHORIZED, so this also reports false for one that has already been captured.
+     * Only an AUTHORIZED transaction can be completed. The final capture moves the
+     * transaction out of AUTHORIZED, so this reports false once it has been fully
+     * captured.
      */
     public function allowsCompletion(): bool
     {
@@ -93,6 +93,20 @@ enum State: string
     {
         return match ($this) {
             self::AUTHORIZED => true,
+            default => false,
+        };
+    }
+
+    /**
+     * Whether a transaction in this state can be refunded.
+     *
+     * Only captured transactions can: the API rejects a refund before the capture, and for a
+     * transaction that failed or was voided.
+     */
+    public function allowsRefund(): bool
+    {
+        return match ($this) {
+            self::COMPLETED, self::FULFILL, self::DECLINE => true,
             default => false,
         };
     }

@@ -19,24 +19,26 @@ final class TransactionActionResolver
      *
      * - {@see LifecycleAction::AUTHORIZE}: payment is authorized (AUTHORIZED)
      *   — time to send the order confirmation.
-     * - {@see LifecycleAction::FULFILL}: payment is completed/fulfilled
-     *   (COMPLETED, FULFILL) — time to generate the invoice.
-     * - {@see LifecycleAction::CANCEL_ORDER}: payment failed or was voided
-     *   (FAILED, VOIDED, DECLINE).
+     * - {@see LifecycleAction::FULFILL}: the payment is captured and the
+     *   order may be delivered (FULFILL) — time to generate the invoice and
+     *   ship.
+     * - {@see LifecycleAction::CANCEL_ORDER}: the order must not be delivered
+     *   (FAILED, VOIDED, DECLINE). With DECLINE, the payment was captured.
      * - {@see LifecycleAction::IGNORE}: an intermediate or tracking-only
-     *   state (CREATE, PENDING, CONFIRMED, PROCESSING) that requires no
-     *   shop action.
+     *   state (CREATE, PENDING, CONFIRMED, PROCESSING, COMPLETED) that
+     *   requires no shop action. COMPLETED is captured, but whether the
+     *   order may be delivered is not decided yet: it still becomes FULFILL
+     *   or DECLINE.
      *
-     * Note: {@see TransactionState::isPaidLike()} groups AUTHORIZED and
-     * FULFILL together, which is too coarse here — AUTHORIZED and
-     * COMPLETED/FULFILL now map to distinct actions, so this uses an
-     * explicit match instead.
+     * Note: {@see TransactionState::isPaidLike()} groups AUTHORIZED,
+     * COMPLETED and FULFILL together, which is too coarse here, so this uses
+     * an explicit match instead.
      */
     public function resolve(TransactionState $state): LifecycleAction
     {
         return match ($state) {
             TransactionState::AUTHORIZED => LifecycleAction::AUTHORIZE,
-            TransactionState::COMPLETED, TransactionState::FULFILL => LifecycleAction::FULFILL,
+            TransactionState::FULFILL => LifecycleAction::FULFILL,
             TransactionState::FAILED, TransactionState::VOIDED, TransactionState::DECLINE => LifecycleAction::CANCEL_ORDER,
             default => LifecycleAction::IGNORE,
         };

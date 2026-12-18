@@ -6,13 +6,31 @@ namespace Wallee\PluginCore\Sdk;
 
 use Wallee\PluginCore\SharedKernel\AbstractDomainException;
 use Wallee\PluginCore\SharedKernel\CacheInterface;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareInterface;
 use Wallee\PluginCore\Localization\LocalizedString;
+use Wallee\PluginCore\Sdk\Exception\ConnectionCheckException;
 use Wallee\PluginCore\Settings\Settings;
 use Wallee\Sdk\ApiException;
 use Wallee\Sdk\Configuration as SdkConfiguration;
+use Wallee\Sdk\Service\SpacesService as SdkSpacesService;
 
-class SdkProvider
+class SdkProvider implements RequestHeaderAwareInterface
 {
+    /**
+     * Header name prefixes the SDK sets itself: authentication and SDK identification.
+     */
+    private const RESERVED_HEADER_PREFIXES = ['x-mac-', 'x-meta-sdk-'];
+
+    /**
+     * Header names PluginCore sets itself to identify the shop system and plugin.
+     */
+    private const RESERVED_HEADERS = [
+        ClientMetadata::HEADER_PLUGIN_VERSION,
+        ClientMetadata::HEADER_SHOP_SYSTEM,
+        ClientMetadata::HEADER_SHOP_SYSTEM_AND_VERSION,
+        ClientMetadata::HEADER_SHOP_SYSTEM_VERSION,
+    ];
+
     /**
      * The largest page the Portal's search endpoints accept.
      *
@@ -33,6 +51,12 @@ class SdkProvider
      */
     private const HTTP_STATUS_NO_RESPONSE = 0;
 
+    /** HTTP status code the API answers with when authentication fails. */
+    private const HTTP_STATUS_UNAUTHORIZED = 401;
+
+    /** HTTP status code the API answers with when a record does not exist or is not accessible. */
+    private const HTTP_STATUS_NOT_FOUND = 404;
+
     /** HTTP status code for a Bad Gateway response. */
     private const HTTP_STATUS_BAD_GATEWAY = 502;
 
@@ -44,10 +68,9 @@ class SdkProvider
 
     /**
      * HTTP status codes that indicate a gateway/infrastructure failure rather than a
-     * rejection of the request itself — the request reached some server, but not the
-     * Wallee Portal application, so nothing was processed and replaying
-     * it is expected to succeed once the outage clears (e.g. a brief load balancer or
-     * CDN hiccup in front of the Portal).
+     * rejection of the request itself (e.g. a brief load balancer or CDN hiccup in front
+     * of the Wallee Portal), so a retry is expected to succeed once the
+     * outage clears.
      */
     private const RETRYABLE_HTTP_STATUS_CODES = [
         self::HTTP_STATUS_BAD_GATEWAY,
@@ -137,6 +160,49 @@ class SdkProvider
     public function getCache(): ?CacheInterface
     {
         return $this->cache;
+    }
+
+    /**
+     * Returns a copy of this provider whose API calls carry an extra header.
+     *
+     * The copy has its own SDK configuration, so the header goes with the calls made through
+     * the copy only; this provider is left unchanged. Calls can be chained to add
+     * several headers.
+     *
+     * @param string $name The header name. It must start with `x-` and contain only
+     *        letters, digits and hyphens; it is lowercased. Headers that authenticate
+     *        the call or identify the SDK, shop system or plugin cannot be set.
+     * @param string $value The header value, on a single line.
+     * @return static A copy of this provider carrying the header.
+     * @throws \InvalidArgumentException If the name is not allowed or the value spans lines.
+     */
+    public function withHeader(string $name, string $value): static
+    {
+        $name = strtolower(trim($name));
+        if (preg_match('/^x-[a-z0-9-]+$/', $name) !== 1) {
+            throw new \InvalidArgumentException("Header '{$name}' is not allowed: a custom header name starts with 'x-' and contains only letters, digits and hyphens.");
+        }
+        foreach (self::RESERVED_HEADER_PREFIXES as $prefix) {
+            if (str_starts_with($name, $prefix)) {
+                throw new \InvalidArgumentException("Header '{$name}' is not allowed: it is set by the SDK.");
+            }
+        }
+        if (in_array($name, self::RESERVED_HEADERS, true)) {
+            throw new \InvalidArgumentException("Header '{$name}' is not allowed: it is set by PluginCore.");
+        }
+        if (preg_match('/[\r\n]/', $value) === 1) {
+            throw new \InvalidArgumentException("The value of header '{$name}' must be on a single line.");
+        }
+
+        $copy = clone $this;
+        // The cloned configuration keeps this one's settings and default headers. SDK
+        // services are bound to the configuration they were created with, so the copy
+        // creates its own.
+        $copy->configuration = clone $this->configuration;
+        $copy->configuration->setDefaultHeaders(array_merge($this->configuration->getDefaultHeaders(), [$name => $value]));
+        $copy->serviceInstances = [];
+
+        return $copy;
     }
 
     /**
@@ -263,13 +329,12 @@ class SdkProvider
     /**
      * Whether an SDK failure is retryable, so retrying the same request may succeed.
      *
-     * Code 0 on an ApiException means no HTTP response was ever received, so the
-     * request never reached the Wallee Portal: nothing was processed,
-     * and replaying it is safe and expected to succeed once the network recovers.
-     * A 502/503/504 means a response did come back, but from infrastructure in front
-     * of the Portal rather than the Portal itself — the same "nothing was processed"
-     * reasoning applies. Everything else is treated as terminal, which is the safe
-     * default — retrying a rejected request only repeats the rejection.
+     * That is a connection error or a timeout (code 0 on an ApiException: no HTTP
+     * response was received), or a 502/503/504 from the infrastructure in front of the
+     * Wallee Portal. The Portal may still have processed the request, so a
+     * request that moves money has to be retried with the same external ID. Everything
+     * else is treated as terminal, which is the safe default — retrying a rejected
+     * request only repeats the rejection.
      *
      * @param \Throwable $exception The SDK failure to classify.
      * @return bool True when the failure is retryable.
@@ -355,6 +420,43 @@ class SdkProvider
         }
 
         return $exception->getMessage();
+    }
+
+    /**
+     * Checks whether the configured API credentials give access to the configured space.
+     *
+     * Use it when the merchant saves or tests the plugin's settings. It does not check
+     * the user's permissions for single operations, such as creating refunds.
+     *
+     * @return ConnectionStatus The outcome of the check.
+     * @throws ConnectionCheckException If the check could not be done, e.g. because the API could not be reached.
+     * @throws \InvalidArgumentException If no valid Space ID is configured.
+     */
+    public function checkConnection(): ConnectionStatus
+    {
+        $spaceId = $this->getSpaceId();
+
+        try {
+            $this->getService(SdkSpacesService::class)->getSpacesId($spaceId);
+
+            return ConnectionStatus::CONNECTED;
+        } catch (\Throwable $e) {
+            if ($e instanceof ApiException && $e->getCode() === self::HTTP_STATUS_UNAUTHORIZED) {
+                return ConnectionStatus::INVALID_CREDENTIALS;
+            }
+            // The space does not exist or the user has no access to it.
+            if ($e instanceof ApiException && $e->getCode() === self::HTTP_STATUS_NOT_FOUND) {
+                return ConnectionStatus::SPACE_NOT_ACCESSIBLE;
+            }
+
+            throw self::wrapException(
+                $e,
+                ConnectionCheckException::class,
+                'checkConnection',
+                ['spaceId' => $spaceId],
+                'The connection could not be checked. Please try again or contact support.',
+            );
+        }
     }
 
     /**

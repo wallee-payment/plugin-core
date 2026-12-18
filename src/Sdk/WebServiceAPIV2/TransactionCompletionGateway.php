@@ -13,19 +13,24 @@ use Wallee\PluginCore\Sdk\FailureReasonMapperTrait;
 use Wallee\PluginCore\Sdk\LabelMapperTrait;
 use Wallee\PluginCore\Sdk\LineItemMapperTrait;
 use Wallee\PluginCore\Sdk\SdkProvider;
+use Wallee\PluginCore\Sdk\SearchPaginationTrait;
 use Wallee\PluginCore\Transaction\Completion\CaptureRequest;
 use Wallee\PluginCore\Transaction\Completion\Exception\CompletionException;
 use Wallee\PluginCore\Transaction\Completion\State;
 use Wallee\PluginCore\Transaction\Completion\TransactionCompletion;
+use Wallee\PluginCore\Transaction\Completion\TransactionCompletionCollection;
 use Wallee\PluginCore\Transaction\Completion\TransactionCompletionGatewayInterface;
 use Wallee\PluginCore\Transaction\Void\State as VoidState;
 use Wallee\PluginCore\Transaction\Void\TransactionVoid;
+use Wallee\PluginCore\Transaction\Void\TransactionVoidCollection;
 use Wallee\Sdk\ApiException;
 use Wallee\Sdk\Model\CompletionLineItemCreate as SdkCompletionLineItemCreate;
 use Wallee\Sdk\Model\TransactionCompletion as SdkTransactionCompletion;
 use Wallee\Sdk\Model\TransactionCompletionDetails as SdkTransactionCompletionDetails;
+use Wallee\Sdk\Model\TransactionVoid as SdkTransactionVoid;
 use Wallee\Sdk\Service\TransactionCompletionsService as SdkTransactionCompletionsService;
 use Wallee\Sdk\Service\TransactionsService as SdkTransactionsService;
+use Wallee\Sdk\Service\TransactionVoidsService as SdkTransactionVoidsService;
 
 /**
  * SDK v2 implementation of the transaction completion gateway.
@@ -39,10 +44,17 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
     use FailureReasonMapperTrait;
     use LabelMapperTrait;
     use LineItemMapperTrait;
+    use SearchPaginationTrait;
+
     /**
      * Related entities this API omits from a completion unless they are expanded.
      */
     private const EXPAND = ['labels', 'lineItems'];
+
+    /**
+     * Related entities this API omits from a void unless they are expanded.
+     */
+    private const VOID_EXPAND = ['labels'];
 
     private SdkTransactionsService $transactionsService;
 
@@ -78,7 +90,7 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
         try {
             if (!$isPartial) {
                 // No specific line items requested: capture the full remaining amount.
-                $sdkResult = $this->transactionsService->postPaymentTransactionsIdCompleteOnline($transactionId, $spaceId);
+                $sdkResult = $this->transactionsService->postPaymentTransactionsIdCompleteOnline($transactionId, $spaceId, self::EXPAND);
             } else {
                 $sdkDetails = new SdkTransactionCompletionDetails();
                 $sdkDetails->setLastCompletion($request->isFinal);
@@ -104,7 +116,7 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
                 ));
 
                 // V2: postPaymentTransactionsIdCompletePartiallyOnline($id, $space, $transaction_completion_details)
-                $sdkResult = $this->transactionsService->postPaymentTransactionsIdCompletePartiallyOnline($transactionId, $spaceId, $sdkDetails);
+                $sdkResult = $this->transactionsService->postPaymentTransactionsIdCompletePartiallyOnline($transactionId, $spaceId, $sdkDetails, self::EXPAND);
             }
 
             return $this->mapToTransactionCompletion($sdkResult);
@@ -176,6 +188,98 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
     }
 
     /**
+     * Finds all completions of a transaction.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @return TransactionCompletionCollection The completions, oldest first; empty when there are none.
+     * @throws CompletionException If the API request fails.
+     */
+    public function findByTransaction(int $spaceId, int $transactionId): TransactionCompletionCollection
+    {
+        try {
+            /** @var SdkTransactionCompletionsService $service */
+            $service = $this->sdkProvider->getService(SdkTransactionCompletionsService::class);
+
+            $items = [];
+            $results = $this->paginateSearch(
+                static fn (int $offset): object => $service->getPaymentTransactionsCompletionsSearch(
+                    $spaceId,
+                    self::EXPAND,
+                    SdkProvider::MAX_PAGE_SIZE,
+                    $offset,
+                    'id',
+                    "lineItemVersion.transaction.id:$transactionId",
+                ),
+            );
+            foreach ($results as $result) {
+                $items[] = $this->mapToTransactionCompletion($result);
+            }
+
+            return new TransactionCompletionCollection(...$items);
+        } catch (\Throwable $e) {
+            $this->logger->error('Gateway: Failed to find completions of transaction.', [
+                'exception' => $e,
+                'transactionId' => $transactionId,
+                'spaceId' => $spaceId,
+            ]);
+            throw SdkProvider::wrapException(
+                $e,
+                CompletionException::class,
+                'getPaymentTransactionsCompletionsSearch',
+                ['spaceId' => $spaceId, 'transactionId' => $transactionId],
+                'An error occurred while retrieving the completions.',
+            );
+        }
+    }
+
+    /**
+     * Finds all voids of a transaction.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @return TransactionVoidCollection The voids, oldest first; empty when there are none.
+     * @throws CompletionException If the API request fails.
+     */
+    public function findVoidsByTransaction(int $spaceId, int $transactionId): TransactionVoidCollection
+    {
+        try {
+            /** @var SdkTransactionVoidsService $service */
+            $service = $this->sdkProvider->getService(SdkTransactionVoidsService::class);
+
+            $items = [];
+            $results = $this->paginateSearch(
+                static fn (int $offset): object => $service->getPaymentTransactionsVoidsSearch(
+                    $spaceId,
+                    self::VOID_EXPAND,
+                    SdkProvider::MAX_PAGE_SIZE,
+                    $offset,
+                    'id',
+                    "transaction.id:$transactionId",
+                ),
+            );
+            foreach ($results as $result) {
+                $items[] = $this->mapToTransactionVoid($result);
+            }
+
+            return new TransactionVoidCollection(...$items);
+        } catch (\Throwable $e) {
+            $this->logger->error('Gateway: Failed to find voids of transaction.', [
+                'exception' => $e,
+                'transactionId' => $transactionId,
+                'spaceId' => $spaceId,
+            ]);
+            throw SdkProvider::wrapException(
+                $e,
+                CompletionException::class,
+                'getPaymentTransactionsVoidsSearch',
+                ['spaceId' => $spaceId, 'transactionId' => $transactionId],
+                'An error occurred while retrieving the voids.',
+            );
+        }
+    }
+
+    /**
      * Gets a completion by ID and throws if not found or failed.
      *
      * @param int $spaceId The space ID.
@@ -235,6 +339,7 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
         $completion = new TransactionCompletion();
 
         $completion->id = $sdkCompletion->getId();
+        $completion->externalId = $sdkCompletion->getExternalId();
         $completion->linkedTransactionId = $sdkCompletion->getLinkedTransaction();
         if ($sdkCompletion->getState()) {
             $completion->state = State::from((string)$sdkCompletion->getState());
@@ -255,6 +360,32 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
     }
 
     /**
+     * Maps an SDK TransactionVoid to our domain TransactionVoid.
+     *
+     * @param SdkTransactionVoid $sdkVoid The SDK void object.
+     * @return TransactionVoid The domain void object.
+     */
+    private function mapToTransactionVoid(SdkTransactionVoid $sdkVoid): TransactionVoid
+    {
+        $void = new TransactionVoid();
+
+        $void->id = $sdkVoid->getId();
+        $void->linkedTransactionId = $sdkVoid->getLinkedTransaction();
+        if ($sdkVoid->getState()) {
+            $void->state = VoidState::from((string)$sdkVoid->getState());
+        }
+
+        $reason = $sdkVoid->getFailureReason();
+        if ($reason !== null) {
+            $void->failureReason = $this->mapSdkFailureReason($reason);
+        }
+
+        $void->labels = $this->mapToLabels($sdkVoid->getLabels());
+
+        return $void;
+    }
+
+    /**
      * Voids an authorized transaction.
      *
      * @param int $spaceId The space ID.
@@ -271,19 +402,10 @@ class TransactionCompletionGateway implements TransactionCompletionGatewayInterf
             $sdkVoid = $this->transactionsService->postPaymentTransactionsIdVoidOnline(
                 $transactionId,
                 $spaceId,
+                self::VOID_EXPAND,
             );
 
-            $void = new TransactionVoid();
-            if ($sdkVoid->getState()) {
-                $void->state = VoidState::from((string)$sdkVoid->getState());
-            }
-
-            $reason = $sdkVoid->getFailureReason();
-            if ($reason !== null) {
-                $void->failureReason = $this->mapSdkFailureReason($reason);
-            }
-
-            return $void;
+            return $this->mapToTransactionVoid($sdkVoid);
         } catch (\Throwable $e) {
             $this->logger->error('Gateway: Failed to void transaction.', [
                 'exception' => $e,

@@ -14,16 +14,17 @@ use Wallee\PluginCore\SharedKernel\StringSanitizer;
  * both halves are first-class on this DTO instead of being collapsed into a
  * plain string.
  *
- * `$id` and `$value` are self-sanitized in the constructor (the gateway
- * payload key must be lowercase alphanumeric, at most 40 characters; the
- * value is capped at 512 characters), since this DTO is immutable and has
- * no later point at which to normalize them.
+ * All three are self-sanitized in the constructor (the gateway payload key
+ * must be lowercase alphanumeric, at most 40 characters; label and value get
+ * broken encoding repaired and are capped at 512 characters), since this DTO
+ * is immutable and has no later point at which to normalize them.
  */
 class LineItemAttribute
 {
     use JsonStringableTrait;
 
     public readonly string $id;
+    public readonly string $label;
     public readonly string $value;
 
     /**
@@ -34,11 +35,12 @@ class LineItemAttribute
      */
     public function __construct(
         string $id,
-        public readonly string $label,
+        string $label,
         string $value,
     ) {
         $this->id = self::sanitizeKey($id);
-        $this->value = StringSanitizer::truncate($value, 512);
+        $this->label = StringSanitizer::truncate(StringSanitizer::repairEncoding($label), 512);
+        $this->value = StringSanitizer::truncate(StringSanitizer::repairEncoding($value), 512);
     }
 
     private static function sanitizeKey(string $id): string

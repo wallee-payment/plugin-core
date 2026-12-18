@@ -7,6 +7,7 @@ namespace Wallee\PluginCore\Tests\GlobalData;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\GlobalData\Currency\Currency;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\GlobalData\Currency\CurrencyCollection;
 use Wallee\PluginCore\GlobalData\Exception\GlobalDataException;
 use Wallee\PluginCore\GlobalData\GlobalDataGatewayInterface;
@@ -37,7 +38,7 @@ class GlobalDataServiceTest extends TestCase
 
     public function testGetCurrenciesDelegatesToTheGateway(): void
     {
-        $collection = new CurrencyCollection(new Currency('CHF', 2, 'Swiss Franc', 756));
+        $collection = new CurrencyCollection(new Currency(new CurrencyCode('CHF'), 2, 'Swiss Franc', 756));
 
         $this->gateway->expects($this->once())
             ->method('getCurrencies')

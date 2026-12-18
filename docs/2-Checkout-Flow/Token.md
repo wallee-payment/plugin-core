@@ -47,7 +47,7 @@ Once the payment completes, `TokenService::createTokenForTransaction()` turns th
 try {
     $token = $tokenService->createTokenForTransaction($spaceId, $transactionId);
 } catch (TokenException $e) {
-    // MissingTokenException (a TokenException) when the transaction has no token.
+    // The API could not be reached, or rejected the request.
 }
 ```
 

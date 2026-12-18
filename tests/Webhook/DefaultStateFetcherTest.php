@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Tests\Webhook;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\Http\Request;
 use Wallee\PluginCore\Sdk\SdkProvider;
@@ -14,8 +15,10 @@ use Wallee\PluginCore\Webhook\Exception\WebhookSignatureValidationException;
 use Wallee\PluginCore\Webhook\WebhookSignatureGatewayInterface;
 use Wallee\Sdk\Service\DeliveryIndicationsService;
 use Wallee\Sdk\Service\ManualTasksService;
+use Wallee\Sdk\Service\PaymentMethodConfigurationsService;
 use Wallee\Sdk\Service\RefundsService;
 use Wallee\Sdk\Service\TokensService;
+use Wallee\Sdk\Service\TokenVersionsService;
 use Wallee\Sdk\Service\TransactionCompletionsService;
 use Wallee\Sdk\Service\TransactionInvoicesService;
 use Wallee\Sdk\Service\TransactionsService;
@@ -57,6 +60,18 @@ class DefaultStateFetcherTest extends TestCase
         $request = $reflection->newInstanceWithoutConstructor();
         $constructor->invoke($request, $headers, $body, $rawBody, );
         return $request;
+    }
+
+    /**
+     * @return array<string, array{array<string, string>, array<string, mixed>}> The headers and the body.
+     */
+    public static function foreignWebhooks(): array
+    {
+        return [
+            'signed' => [['x-signature' => 'a-valid-signature-header'], ['state' => 'FULFILL', 'spaceId' => 999]],
+            'unsigned' => [[], ['listenerEntityTechnicalName' => 'Transaction', 'spaceId' => 999]],
+            'without a space' => [['x-signature' => 'a-valid-signature-header'], ['state' => 'FULFILL']],
+        ];
     }
 
     /**
@@ -140,6 +155,46 @@ class DefaultStateFetcherTest extends TestCase
     }
 
     /**
+     * A shop with several spaces accepts each of them, and the state is read from the webhook's own space.
+     */
+    public function testAShopCanAcceptSeveralSpaces(): void
+    {
+        $fetcher = new class ($this->sdkProviderMock, $this->settingsMock, $this->signatureGatewayMock) extends DefaultStateFetcher {
+            protected function isConfiguredSpace(int $spaceId): bool
+            {
+                return in_array($spaceId, [1234, 5678], true);
+            }
+        };
+        $entity = $this->createMock(DefaultStateFetcherTestMockEntity::class);
+        $entity->method('getState')->willReturn('FULFILL');
+        $service = $this->createMock(TransactionsService::class);
+        $service->expects($this->once())->method('getPaymentTransactionsId')->with(567, 5678)->willReturn($entity);
+        $this->services[TransactionsService::class] = $service;
+
+        $request = $this->createRequest([], ['listenerEntityTechnicalName' => 'Transaction', 'spaceId' => 5678], '');
+
+        $this->assertSame('FULFILL', $fetcher->fetchState($request, 567));
+    }
+
+    /**
+     * Another space's webhooks are correctly signed too, so a valid signature is not enough.
+     *
+     * @param array<string, string> $headers
+     * @param array<string, mixed> $body
+     */
+    #[DataProvider('foreignWebhooks')]
+    public function testAWebhookFromAnotherSpaceIsRejected(array $headers, array $body): void
+    {
+        $this->signatureGatewayMock->method('validate')->willReturn(true);
+        $this->sdkProviderMock->expects($this->never())->method('getService');
+
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('which this shop does not use');
+
+        $this->fetcher->fetchState($this->createRequest($headers, $body, 'raw-body-content'), 567);
+    }
+
+    /**
      * Verifies that the correct service is invoked to fetch state for all supported entities.
      *
      * @dataProvider supportedEntitiesProvider
@@ -156,7 +211,7 @@ class DefaultStateFetcherTest extends TestCase
         // --- Arrange ---
         $request = $this->createRequest(
             [],
-            ['listenerEntityTechnicalName' => $technicalName,],
+            ['listenerEntityTechnicalName' => $technicalName, 'spaceId' => 1234,],
             '',
         );
 
@@ -185,6 +240,51 @@ class DefaultStateFetcherTest extends TestCase
     }
 
     /**
+     * @return array<string, array{0: string, 1: class-string, 2: string}>
+     */
+    public static function sdkReadMethods(): array
+    {
+        return [
+            'PaymentMethodConfiguration' => [
+                'PaymentMethodConfiguration',
+                PaymentMethodConfigurationsService::class,
+                'getPaymentMethodConfigurationsId',
+            ],
+            'TokenVersion' => [
+                'TokenVersion',
+                TokenVersionsService::class,
+                'getPaymentTokenVersionsId',
+            ],
+        ];
+    }
+
+    /**
+     * Verifies that the state of an unsigned webhook is read through the method the SDK service offers.
+     *
+     * @dataProvider sdkReadMethods
+     *
+     * @param string $technicalName The technical name of the entity.
+     * @param class-string $serviceClass The SDK service class name.
+     * @param string $methodName The SDK method that reads the entity.
+     */
+    public function testFetchStateReadsTheEntityWithTheSdkMethod(
+        string $technicalName,
+        string $serviceClass,
+        string $methodName,
+    ): void {
+        $entity = $this->createMock(DefaultStateFetcherTestMockEntity::class);
+        $entity->method('getState')->willReturn('ACTIVE');
+
+        $service = $this->createMock($serviceClass);
+        $service->expects($this->once())->method($methodName)->with(567, 1234)->willReturn($entity);
+        $this->services[$serviceClass] = $service;
+
+        $request = $this->createRequest([], ['listenerEntityTechnicalName' => $technicalName, 'spaceId' => 1234], '');
+
+        $this->assertSame('ACTIVE', $this->fetcher->fetchState($request, 567));
+    }
+
+    /**
      * Verifies that the signed state is returned when a valid signature exists.
      */
     public function testFetchStateReturnsStateFromSignedPayloadWhenSignatureIsValid(): void
@@ -192,7 +292,7 @@ class DefaultStateFetcherTest extends TestCase
         // --- Arrange ---
         $request = $this->createRequest(
             ['x-signature' => 'a-valid-signature-header',],
-            ['state' => 'COMPLETED',],
+            ['state' => 'COMPLETED', 'spaceId' => 1234,],
             'raw-body-content',
         );
 
@@ -221,7 +321,7 @@ class DefaultStateFetcherTest extends TestCase
         // --- Arrange ---
         $request = $this->createRequest(
             ['x-signature' => 'an-invalid-signature-header',],
-            [],
+            ['spaceId' => 1234,],
             'raw-body-content',
         );
 
@@ -237,7 +337,7 @@ class DefaultStateFetcherTest extends TestCase
     public function testFetchStateThrowsWhenSignedPayloadHasNoState(): void
     {
         $this->signatureGatewayMock->method('validate', )->willReturn(true, );
-        $request = $this->createRequest(['x-signature' => 'a-valid-signature-header',], [], 'raw-body-content', );
+        $request = $this->createRequest(['x-signature' => 'a-valid-signature-header',], ['spaceId' => 1234,], 'raw-body-content', );
 
         $this->expectException(CommandException::class, );
         $this->expectExceptionMessage("Webhook payload is signed but missing 'state' field.", );
@@ -251,7 +351,7 @@ class DefaultStateFetcherTest extends TestCase
     {
         $failure = new WebhookSignatureValidationException('Webhook signature validation failed.', );
         $this->signatureGatewayMock->method('validate', )->willThrowException($failure, );
-        $request = $this->createRequest(['x-signature' => 'a-signature-header',], ['state' => 'COMPLETED',], 'raw-body-content', );
+        $request = $this->createRequest(['x-signature' => 'a-signature-header',], ['state' => 'COMPLETED', 'spaceId' => 1234,], 'raw-body-content', );
 
         $this->expectExceptionObject($failure, );
         $this->fetcher->fetchState($request, 567, );
@@ -269,7 +369,7 @@ class DefaultStateFetcherTest extends TestCase
         // --- Arrange ---
         $request = $this->createRequest(
             [],
-            ['listenerEntityTechnicalName' => 'UnsupportedEntity',],
+            ['listenerEntityTechnicalName' => 'UnsupportedEntity', 'spaceId' => 1234,],
             '',
         );
 

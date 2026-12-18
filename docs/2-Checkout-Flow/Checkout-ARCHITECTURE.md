@@ -4,7 +4,7 @@ This document outlines the architectural decisions behind the Checkout Engine in
 
 ## High-Level Design
 
-The Checkout Engine follows a **Hexagonal (Ports & Adapters)** style architecture. The core domain logic is decoupled from the external Wallee SDK and the host application's storage mechanism.
+The Checkout Engine follows a **Hexagonal (Ports & Adapters)** style architecture. The core domain logic is decoupled from the external Wallee SDK and the shop's storage mechanism.
 
 ### Key Components
 
@@ -19,9 +19,9 @@ The Checkout Engine follows a **Hexagonal (Ports & Adapters)** style architectur
     * **Benefit:** This isolates the core logic from specific SDK versions. To support SDK v2, we simply swap the Gateway implementation.
 
 3.  **TransactionPersistenceInterface (Port):**
-    * **Role:** A contract the host application must implement.
+    * **Role:** A contract the shop plugin must implement.
     * **Responsibility:** Handles the storage of the Wallee Transaction ID (e.g., in `$_SESSION` or a database table).
-    * **Benefit:** `PluginCore` remains stateless and framework-agnostic. It tells the host *when* to save an ID, but not *how*.
+    * **Benefit:** `PluginCore` remains stateless and framework-agnostic. It tells the shop plugin *when* to save an ID, but not *how*.
 
 ---
 

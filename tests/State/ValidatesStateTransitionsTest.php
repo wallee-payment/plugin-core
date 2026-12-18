@@ -6,6 +6,7 @@ namespace Wallee\PluginCore\Tests\State;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Wallee\PluginCore\DeliveryIndication\State as DeliveryIndicationState;
 use Wallee\PluginCore\Refund\State as RefundState;
 use Wallee\PluginCore\Token\State as TokenState;
 use Wallee\PluginCore\Transaction\State as TransactionState;
@@ -29,6 +30,17 @@ class ValidatesStateTransitionsTest extends TestCase
             'FAILED is terminal' => [RefundState::FAILED, true],
             'SUCCESSFUL is terminal' => [RefundState::SUCCESSFUL, true],
         ];
+    }
+
+    /**
+     * A manual check is still to be decided, so it must not count as final.
+     */
+    public function testDeliveryIndicationIsTerminalOnlyOnceDecided(): void
+    {
+        $this->assertFalse(DeliveryIndicationState::PENDING->isTerminal());
+        $this->assertFalse(DeliveryIndicationState::MANUAL_CHECK_REQUIRED->isTerminal());
+        $this->assertTrue(DeliveryIndicationState::SUITABLE->isTerminal());
+        $this->assertTrue(DeliveryIndicationState::NOT_SUITABLE->isTerminal());
     }
 
     #[DataProvider('refundStateProvider')]

@@ -346,7 +346,11 @@ class ChargeGatewayTest extends TestCase
         // reverse of WebServiceAPIV1, which is exactly what this asserts.
         $this->transactionsService->expects($this->once())
             ->method('postPaymentTransactionsIdChargeFlowApply')
-            ->with(self::TRANSACTION_ID, self::SPACE_ID)
+            ->with(
+                self::TRANSACTION_ID,
+                self::SPACE_ID,
+                ['billingAddress', 'lineItems', 'paymentConnectorConfiguration.paymentMethodConfiguration', 'shippingAddress', 'token'],
+            )
             ->willReturn($this->makeSdkTransaction());
 
         $transaction = $this->gateway->applyFlow(self::SPACE_ID, self::TRANSACTION_ID);

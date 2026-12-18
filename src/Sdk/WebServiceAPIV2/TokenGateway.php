@@ -106,9 +106,7 @@ class TokenGateway implements TokenGatewayInterface
         $sdkToken = $transaction instanceof SdkTransaction ? $transaction->getToken() : null;
 
         if ($sdkToken === null) {
-            // The transaction carries no token, which means it was not created with a
-            // tokenization mode that produces one. That is a caller mistake rather than
-            // an API failure, so it gets its own exception type.
+            // Not expected: the API creates a token for any transaction it knows.
             $this->logger->error(
                 'Token creation failed: the transaction has no associated token.',
                 ['operation' => $operation] + $context,

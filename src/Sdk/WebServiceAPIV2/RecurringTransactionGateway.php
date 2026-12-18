@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Sdk\WebServiceAPIV2;
 
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
@@ -23,17 +24,9 @@ use Wallee\Sdk\Service\TransactionsService as SdkTransactionsService;
 #[LogContext(domain: 'transaction', subdomain: 'recurring')]
 class RecurringTransactionGateway implements RecurringTransactionGatewayInterface
 {
+    use RequestHeaderAwareTrait;
     use DomainLoggerTrait;
     use TransactionMapperTrait;
-    /**
-     * Related entities this API omits from a transaction unless they are expanded.
-     */
-    private const EXPAND = ['billingAddress', 'shippingAddress', 'lineItems', 'token'];
-
-    /**
-     * @var SdkTransactionsService The SDK transaction service.
-     */
-    private SdkTransactionsService $transactionsService;
 
     /**
      * RecurringTransactionGateway constructor.
@@ -42,11 +35,10 @@ class RecurringTransactionGateway implements RecurringTransactionGatewayInterfac
      * @param LoggerInterface $logger The logger instance.
      */
     public function __construct(
-        private readonly SdkProvider $sdkProvider,
+        private SdkProvider $sdkProvider,
         LoggerInterface $logger,
     ) {
         $this->initializeLogger($logger);
-        $this->transactionsService = $this->sdkProvider->getService(SdkTransactionsService::class);
     }
 
     /**
@@ -71,7 +63,7 @@ class RecurringTransactionGateway implements RecurringTransactionGatewayInterfac
         try {
             // V2: processWithToken charges the transaction using the token's stored
             // payment credentials. Returns a Charge object, not a Transaction.
-            $sdkCharge = $this->transactionsService->postPaymentTransactionsIdProcessWithToken(
+            $sdkCharge = $this->sdkProvider->getService(SdkTransactionsService::class)->postPaymentTransactionsIdProcessWithToken(
                 $transactionId,
                 $spaceId,
             );
@@ -83,10 +75,10 @@ class RecurringTransactionGateway implements RecurringTransactionGatewayInterfac
             ]);
 
             // Fetch the updated transaction after the charge to return it
-            $sdkTransaction = $this->transactionsService->getPaymentTransactionsId(
+            $sdkTransaction = $this->sdkProvider->getService(SdkTransactionsService::class)->getPaymentTransactionsId(
                 $transactionId,
                 $spaceId,
-                self::EXPAND,
+                self::TRANSACTION_EXPAND,
             );
 
             return $this->mapToTransaction($sdkTransaction);

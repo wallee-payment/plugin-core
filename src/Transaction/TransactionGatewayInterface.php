@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Transaction;
 
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareInterface;
+use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\PaymentMethod\PaymentMethodCollection;
 use Wallee\PluginCore\Transaction\Exception\TransactionException;
+use Wallee\PluginCore\Transaction\LineItemVersion\TransactionLineItemVersion;
 
-interface TransactionGatewayInterface
+interface TransactionGatewayInterface extends RequestHeaderAwareInterface
 {
     /**
      * Explicitly confirms a transaction on the server side.
@@ -64,14 +67,28 @@ interface TransactionGatewayInterface
     public function getPaymentUrl(int $spaceId, int $transactionId): PaymentUrl;
 
     /**
-     * Updates an existing transaction.
+     * Updates an existing transaction, unless it was last sent exactly the same data.
      *
-     * @param int $transactionId The transaction ID.
-     * @param int $version The transaction version.
+     * The data last sent is known only when a cache is configured; without one, every
+     * update is sent. An update whose context has {@see TransactionContext::$orderPlaced}
+     * set is always sent.
+     *
+     * @param Transaction $transaction The transaction as just read.
      * @param TransactionContext $context The transaction context.
-     * @return Transaction The updated transaction.
+     * @return Transaction The updated transaction, or the given one if nothing was sent.
      */
-    public function update(int $transactionId, int $version, TransactionContext $context): Transaction;
+    public function update(Transaction $transaction, TransactionContext $context): Transaction;
+
+    /**
+     * Replaces the line items of an AUTHORIZED transaction.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @param LineItemCollection $lineItems The complete new list of line items.
+     * @return TransactionLineItemVersion The resulting change, with its state.
+     * @throws TransactionException If the API rejects the change or cannot be reached.
+     */
+    public function updateLineItems(int $spaceId, int $transactionId, LineItemCollection $lineItems): TransactionLineItemVersion;
 
     /**
      * Searches for transactions matching the criteria.

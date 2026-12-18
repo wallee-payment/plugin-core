@@ -29,6 +29,18 @@ class LineItemTest extends TestCase
         $this->assertEquals(10.00, $decoded['amountIncludingTax']);
     }
 
+    public function testSanitizeRepairsBrokenEncodingAndKeepsTheRest(): void
+    {
+        $item = new LineItem();
+        $item->name = "Caf\xE9 👨\u{200D}👩";
+        $item->sku = "SKU\xE9";
+
+        $item->sanitize();
+
+        $this->assertSame("Caf? 👨\u{200D}👩", $item->name);
+        $this->assertSame('SKU?', $item->sku);
+    }
+
     public function testSanitizeTruncatesName(): void
     {
         $item = new LineItem();

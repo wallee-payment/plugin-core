@@ -49,7 +49,7 @@ try {
 
     if ($indication === null) {
         echo "No delivery indication for transaction $transactionId." . PHP_EOL;
-        echo "The payment may not be captured, or was never selected for review." . PHP_EOL;
+        echo "The payment is not captured yet." . PHP_EOL;
         exit(0);
     }
 

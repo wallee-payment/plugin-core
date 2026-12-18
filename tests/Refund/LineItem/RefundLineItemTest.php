@@ -19,6 +19,6 @@ class RefundLineItemTest extends TestCase
 
         $this->assertEquals('ITEM-1', $decoded['uniqueId']);
         $this->assertEquals(2.0, $decoded['returnedQuantity']);
-        $this->assertEquals(10.00, $decoded['unitPriceReduction']);
+        $this->assertEquals(10.00, $decoded['amount']);
     }
 }

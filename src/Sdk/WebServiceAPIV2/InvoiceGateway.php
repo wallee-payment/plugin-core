@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Sdk\WebServiceAPIV2;
 
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
@@ -20,6 +21,7 @@ use Wallee\Sdk\Service\TransactionInvoicesService as SdkTransactionInvoicesServi
 #[LogContext(domain: 'transaction', subdomain: 'invoice')]
 class InvoiceGateway implements InvoiceGatewayInterface
 {
+    use RequestHeaderAwareTrait;
     use DomainLoggerTrait;
     use InvoiceMapperTrait;
     /**
@@ -27,14 +29,11 @@ class InvoiceGateway implements InvoiceGatewayInterface
      */
     private const EXPAND = ['lineItems'];
 
-    private SdkTransactionInvoicesService $transactionInvoicesService;
-
     public function __construct(
-        private readonly SdkProvider $sdkProvider,
+        private SdkProvider $sdkProvider,
         LoggerInterface $logger,
     ) {
         $this->initializeLogger($logger);
-        $this->transactionInvoicesService = $this->sdkProvider->getService(SdkTransactionInvoicesService::class);
     }
 
     public function find(int $spaceId, int $invoiceId): ?Invoice
@@ -45,7 +44,7 @@ class InvoiceGateway implements InvoiceGatewayInterface
         ]);
 
         try {
-            $sdkInvoice = $this->transactionInvoicesService->getPaymentTransactionsInvoicesId($invoiceId, $spaceId, self::EXPAND);
+            $sdkInvoice = $this->sdkProvider->getService(SdkTransactionInvoicesService::class)->getPaymentTransactionsInvoicesId($invoiceId, $spaceId, self::EXPAND);
             return $this->mapToInvoice($sdkInvoice);
         } catch (\Throwable $e) {
             if ($e instanceof ApiException && $e->getCode() === 404) {
@@ -79,7 +78,7 @@ class InvoiceGateway implements InvoiceGatewayInterface
         ]);
 
         try {
-            $sdkInvoice = $this->transactionInvoicesService->getPaymentTransactionsInvoicesId($invoiceId, $spaceId, self::EXPAND);
+            $sdkInvoice = $this->sdkProvider->getService(SdkTransactionInvoicesService::class)->getPaymentTransactionsInvoicesId($invoiceId, $spaceId, self::EXPAND);
             return $this->mapToInvoice($sdkInvoice);
         } catch (\Throwable $e) {
             $this->logger->error('Gateway: Failed to read transaction invoice.', [
@@ -105,7 +104,7 @@ class InvoiceGateway implements InvoiceGatewayInterface
         $order = SearchQueryBuilder::order($criteria->sortField, $criteria->sortOrder);
 
         try {
-            $results = $this->transactionInvoicesService->getPaymentTransactionsInvoicesSearch($spaceId, self::EXPAND, $criteria->limit, null, $order, $queryString);
+            $results = $this->sdkProvider->getService(SdkTransactionInvoicesService::class)->getPaymentTransactionsInvoicesSearch($spaceId, self::EXPAND, $criteria->limit, null, $order, $queryString);
             $items = (is_object($results) && method_exists($results, 'getData')) ? $results->getData() : (array)$results;
             return new InvoiceCollection(...array_map([$this, 'mapToInvoice'], $items));
         } catch (\Throwable $e) {

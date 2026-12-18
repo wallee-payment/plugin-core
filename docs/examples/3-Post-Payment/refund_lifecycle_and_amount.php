@@ -7,12 +7,13 @@ namespace MyPlugin\ExampleRefundImplementation;
  * 
  * This script demonstrates general transaction-level and amount-based refund operations:
  * - Validates refund limits (attempts an excessive refund to trigger a validation error).
- * - Creates a partial refund as a price reduction adjustment (refunding money without returning stock, quantity = 0).
+ * - Creates a partial refund that gives money back for one item, without returning stock.
  * - Creates a full refund of the remaining transaction balance.
+ * - Retries the last refund with the same external ID, as after a timeout: nothing is refunded twice.
  * - Fetches a single refund by ID (simulating a webhook processor lookup).
  * - Lists existing refunds and remaining refundable line items.
- * - Checks that the remaining refundable line items are still reported after a partial refund,
- *   and ends with a verdict (non-zero exit code if any check failed).
+ * - Checks the amount left after each refund, and ends with a verdict
+ *   (non-zero exit code if any check failed).
  * 
  * NOTE: For quantity-based partial refunds where physical units of stock are being returned,
  * see refund_quantity_and_stock.php.
@@ -32,7 +33,6 @@ use Wallee\PluginCore\Settings\Settings;
 use Wallee\PluginCore\Transaction\TransactionService;
 use Wallee\PluginCore\Refund\RefundService;
 use Wallee\PluginCore\LineItem\LineItem;
-use Wallee\PluginCore\Refund\RefundCalculator;
 use Wallee\PluginCore\Refund\RefundContext;
 use Wallee\PluginCore\Refund\Type as TypeEnum;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\InvoiceGateway;
@@ -89,6 +89,7 @@ $consistency = new LineItemConsistencyService($settings, $logger);
 $transactionService = new TransactionService(
     $transactionGateway,
     $consistency,
+    $settings,
     $logger
 );
 
@@ -103,6 +104,10 @@ $refundService = new RefundService(
 );
 
 // ... (previous code)
+
+// Your ID for each refund. In a shop, use the ID of the credit note and save it with the refund:
+// a retry has to send the same one. Here, every run of the script makes new refunds.
+$creditNoteId = 'credit-note-' . time();
 
 // Problems found by the checks below; the script reports them at the end.
 $problems = [];
@@ -140,31 +145,31 @@ function list_refunds($service, $spaceId, $transactionId)
     }
 }
 
-// Load Transaction to see current state
+// Ask what is left to refund: what was captured, less the refunds made so far.
 try {
-    $transaction = $transactionService->getTransaction((int)$spaceId, $transactionId);
-    echo "Current Authorized Amount: " . $transaction->authorizedAmount . "\n";
-    echo "Already Refunded Amount:   " . $transaction->refundedAmount . "\n";
+    $currencyCode = $transactionService->getTransaction((int)$spaceId, $transactionId)->requireCurrency();
+    $amountLeft = $refundService->getRefundableAmount((int)$spaceId, $transactionId);
+    echo "Left to Refund: $amountLeft $currencyCode\n";
 
-    list_refunds($refundService, $spaceId, $transactionId);
+    list_refunds($refundService, (int)$spaceId, $transactionId);
 
-    if ($transaction->refundedAmount >= $transaction->authorizedAmount - 0.001) { // float epsilon
-        echo "\n⚠️  WARNING: Transaction is already fully refunded.\n";
-        echo "    Tests expecting to create new refunds (Test 2, Test 3) will likely fail or skip.\n";
-        echo "    Please run the Checkout Example to create a fresh transaction.\n";
+    if ($amountLeft <= 0.0) {
+        echo "\n⚠️  WARNING: Nothing is left to refund on the transaction.\n";
+        echo "    Tests expecting to create new refunds will likely fail.\n";
     }
 } catch (\Exception $e) {
-    exit("Failed to load transaction: " . $e->getMessage() . "\n");
+    exit("Failed to load the refundable amount: " . $e->getMessage() . "\n");
 }
 
-// TEST: Validation Error (Over-refund)
-echo "\n--- TEST 1: Validation Error (Refund Amount > Authorized) ---\n";
-$excessiveAmount = $transaction->authorizedAmount + 10.0;
+// Test validation error by attempting to refund more than what is left.
+echo "\n--- TEST 1: Validation Error (Refund Amount > Amount Left) ---\n";
+$excessiveAmount = $amountLeft + 10.0;
 $context = new RefundContext(
     transactionId: $transactionId,
     amount: $excessiveAmount,
     merchantReference: 'incorect-amount-test',
-    type: TypeEnum::MERCHANT_INITIATED_ONLINE
+    type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+    externalId: "$creditNoteId-too-high",
 );
 
 try {
@@ -178,8 +183,8 @@ try {
     $problems[] = $e->getMessage();
 }
 
-// TEST: Partial Refund as a price-reduction adjustment (no stock returned)
-echo "\n--- TEST 2: Partial Refund (Price Reduction on Swiss Watch) ---\n";
+// TEST: Partial refund that only gives money back: the customer keeps the items
+echo "\n--- TEST 2: Partial Refund (Money Back on Swiss Watch) ---\n";
 
 // Find 'sku-123' among what is left to refund, not in the original cart:
 // after a partial capture or an earlier refund, the original line no longer applies.
@@ -199,41 +204,35 @@ if (!$targetItem) {
     $qty = $targetItem->quantity;
     echo "Found Swiss Watch with Quantity: $qty\n";
 
-    // Reduce the unit price by 10.00 without returning the item.
-    $unitReduction = 10.00;
     $refundLineItem = new RefundLineItem(
         uniqueId: $targetItem->uniqueId,
-        returnedQuantity: 0, // We are not returning the item, just reducing price
-        unitPriceReduction: $unitReduction, // Reduction PER UNIT
+        amount: 20.00, // What the customer gets back for the line.
     );
-    $totalRefundAmount = RefundCalculator::calculateReduction($targetItem, $refundLineItem, $transaction->currency ?? 'EUR');
-
-    echo "Refunding total of $totalRefundAmount ($unitReduction per item * $qty items)...\n";
 
     $context = new RefundContext(
         transactionId: $transactionId,
-        amount: $totalRefundAmount,
+        amount: null, // Computed from the line items; the refund reports it.
         merchantReference: 'partial-refund-test',
         type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+        externalId: "$creditNoteId-1",
         lineItems: new RefundLineItemCollection($refundLineItem),
     );
 
     try {
         $refund = $refundService->createRefund((int)$spaceId, $context);
-        echo "SUCCESS: Partial Refund Created. ID: " . $refund->id . ", State: " . $refund->state->value . "\n";
+        echo "SUCCESS: Partial Refund Created. ID: " . $refund->id . ", Amount: " . $refund->amount . ", State: " . $refund->state->value . "\n";
         $lastRefundId = $refund->id;
+        $lastContext = $context;
         list_refunds($refundService, $spaceId, $transactionId);
 
-        // A second partial refund starts from this state, so it must be reported
-        // for as long as part of the balance is still refundable.
-        $afterFirst = $transactionService->getTransaction((int)$spaceId, $transactionId);
-        $stillOpen = $afterFirst->authorizedAmount - $afterFirst->refundedAmount > 0.001;
-        $refundableAfter = $refundService->getRefundableLineItems((int)$spaceId, $transactionId);
+        // The next refund starts from what this one left.
+        $expectedLeft = $currencyCode->round($amountLeft - $refund->amount);
+        $amountLeft = $refundService->getRefundableAmount((int)$spaceId, $transactionId);
         expect(
             $problems,
-            !$stillOpen || !$refundableAfter->isEmpty(),
-            "Refundable line items are still reported after the first partial refund ({$refundableAfter->count()}).",
-            "Part of the balance is still open, but no refundable line items are reported.",
+            $amountLeft === $expectedLeft,
+            "After the partial refund, $amountLeft is left to refund.",
+            "After the partial refund, $expectedLeft should be left to refund, but $amountLeft is reported.",
         );
     } catch (\Exception $e) {
         echo "FAILED: " . $e->getMessage() . "\n";
@@ -243,23 +242,22 @@ if (!$targetItem) {
 
 // TEST: Full Remaining Refund (if any left)
 echo "\n--- TEST 3: Refund Remaining Balance ---\n";
-// Reload transaction to get updated refundedAmount
-$transaction = $transactionService->getTransaction((int)$spaceId, $transactionId);
-$remaining = $transaction->authorizedAmount - $transaction->refundedAmount;
-
-if ($remaining > 0) {
-    echo "Refunding remaining: $remaining\n";
+if ($amountLeft > 0.0) {
+    echo "Refunding remaining: $amountLeft\n";
     $context = new RefundContext(
         transactionId: $transactionId,
-        amount: $remaining,
+        amount: $amountLeft,
         merchantReference: 'final-refund-test',
-        type: TypeEnum::MERCHANT_INITIATED_ONLINE
+        type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+        externalId: "$creditNoteId-2",
     );
 
     try {
         $refund = $refundService->createRefund((int)$spaceId, $context);
         echo "SUCCESS: Final Refund Created. ID: " . $refund->id . ", State: " . $refund->state->value . "\n";
         $lastRefundId = $refund->id;
+        $lastContext = $context;
+        $amountLeft = $currencyCode->round($amountLeft - $refund->amount);
     } catch (\Exception $e) {
         echo "FAILED: " . $e->getMessage() . "\n";
         $problems[] = $e->getMessage();
@@ -268,15 +266,37 @@ if ($remaining > 0) {
     echo "No remaining amount to refund.\n";
 }
 
+// Test retrying a refund, as a shop does when the connection broke before the answer arrived.
+// The same context, with the same external ID, returns the refund that was already made.
+echo "\n--- TEST 4: Retry a Refund After a Timeout ---\n";
+if (isset($lastContext)) {
+    try {
+        echo "Sending refund '{$lastContext->externalId}' again...\n";
+        $retried = $refundService->createRefund((int)$spaceId, $lastContext);
+        expect(
+            $problems,
+            $retried->id === $lastRefundId,
+            "The same refund came back ({$retried->id}): the customer is not refunded twice.",
+            "A second refund was created ({$retried->id}).",
+        );
+    } catch (\Exception $e) {
+        echo "FAILED: " . $e->getMessage() . "\n";
+        $problems[] = $e->getMessage();
+    }
+} else {
+    echo "SKIPPED: No refund was created in the previous steps.\n";
+}
+
 // TEST: Fetch a single refund by its ID, as a webhook processor would:
 // webhook payloads carry a refund ID but no transaction ID.
-echo "\n--- TEST 4: Fetch Refund by ID (Webhook Scenario) ---\n";
+echo "\n--- TEST 5: Fetch Refund by ID (Webhook Scenario) ---\n";
 if (isset($lastRefundId)) {
     try {
         $refund = $refundService->findById((int)$spaceId, $lastRefundId);
         echo "SUCCESS: Fetched Refund $lastRefundId directly.\n";
         echo " > Transaction ID: {$refund->transactionId} (resolved from the API payload)\n";
         echo " > Amount: {$refund->amount} {$refund->currency}, State: {$refund->state->value}\n";
+        echo " > Anything left to refund: " . ($refund->isFullyRefunded() ? 'no, fully refunded' : 'yes, or not known yet') . "\n";
         // null means the API did not report it; an empty list means it reported none.
         echo " > Line items:         " . ($refund->lineItems === null ? 'not reported' : count($refund->lineItems)) . "\n";
         echo " > Reduced line items: " . ($refund->reducedLineItems === null ? 'not reported' : count($refund->reducedLineItems)) . "\n";
@@ -291,26 +311,24 @@ if (isset($lastRefundId)) {
     echo "SKIPPED: No refund was created in the previous steps.\n";
 }
 
-// Show what is still refundable: what is left after the latest refund that has
-// not failed, otherwise the invoice, otherwise the original cart.
-echo "\n--- TEST 5: Remaining Refundable Line Items ---\n";
+// Show what is still refundable, line by line.
+echo "\n--- TEST 6: Remaining Refundable Line Items ---\n";
 try {
     $refundable = $refundService->getRefundableLineItems((int)$spaceId, $transactionId);
-    $finalState = $transactionService->getTransaction((int)$spaceId, $transactionId);
-    $remainingAmount = $finalState->authorizedAmount - $finalState->refundedAmount;
+    $reportedLeft = $refundService->getRefundableAmount((int)$spaceId, $transactionId);
     if ($refundable->isEmpty()) {
         echo " > Nothing left to refund.\n";
     }
     foreach ($refundable as $item) {
-        // Discount lines are listed too: refund them together with the products.
+        // Discount lines are listed too: a returned product takes its share with it.
         $label = $item->type === LineItem::TYPE_DISCOUNT ? ' [discount]' : '';
         echo " > Refundable: {$item->name}{$label} ({$item->amountIncludingTax}, qty {$item->quantity})\n";
     }
     expect(
         $problems,
-        !$refundable->isEmpty() || $remainingAmount <= 0.001,
-        "The refundable line items agree with the remaining amount ($remainingAmount).",
-        "No refundable line items are reported, but $remainingAmount is still refundable.",
+        $reportedLeft === $amountLeft,
+        "What is reported as refundable is what the refunds left ($reportedLeft).",
+        "$reportedLeft is reported as refundable, but the refunds left $amountLeft.",
     );
 } catch (\Exception $e) {
     echo "FAILED: " . $e->getMessage() . "\n";

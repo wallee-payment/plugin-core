@@ -10,13 +10,13 @@ A **charge flow** is an automated state machine hosted by the Wallee Portal. Onc
 
 For a standard customer-facing checkout — **Payment Page**, **Iframe**, or **Lightbox** — the Wallee Portal triggers the space's default charge flow **automatically** the moment the customer completes the payment widget. Your plugin never calls `applyFlow()` in this path; it only needs to read the outcome afterward (see [Reading Charge Attempts](#reading-charge-attempts) below).
 
-This is the same "implicit confirmation" behavior described in [Checkout: Confirmation](Checkout.md#core-concepts) — confirming and charging happen together, as a single step on the Wallee Portal's side, with no explicit call from your code.
+Your plugin still [confirms the transaction](Checkout.md#core-concepts) before the payment starts; only the charge flow runs without a call from your code.
 
 ## When You Do Need `applyFlow()` (Explicit Flows)
 
 ### MOTO and Admin-Created Orders
 
-The explicit case is a flow **without a customer-facing widget** — a shop admin placing a telephone order (MOTO) using a customer's saved card, for example. There is no browser to trigger anything implicitly, so your plugin drives both steps itself:
+The explicit case is a flow **without a customer-facing widget** — a shop admin placing a telephone order (MOTO) using a customer's saved card, for example. There is no payment form to start the charge, so your plugin drives both steps itself:
 
 1. **Confirm** the transaction server-to-server — see [Confirming the Transaction](Checkout.md#confirming-the-transaction) and [5_confirm_manual.php](../examples/2-Checkout-Flow/5_confirm_manual.php).
 2. **Apply the charge flow**, which is what actually collects the money:

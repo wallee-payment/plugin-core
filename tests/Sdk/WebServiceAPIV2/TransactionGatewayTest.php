@@ -10,6 +10,7 @@ use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\Address\Address;
 use Wallee\PluginCore\Customer\CompanyDetails;
 use Wallee\PluginCore\Customer\PersonalDetails;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\Log\LoggerInterface;
@@ -19,6 +20,7 @@ use Wallee\PluginCore\Settings\IntegrationMode as IntegrationModeEnum;
 use Wallee\PluginCore\Settings\Settings;
 use Wallee\PluginCore\SharedKernel\Url;
 use Wallee\PluginCore\Transaction\CustomersPresence;
+use Wallee\PluginCore\Transaction\LineItemVersion\State as LineItemVersionState;
 use Wallee\PluginCore\Transaction\Transaction;
 use Wallee\PluginCore\Transaction\Exception\TransactionException;
 use Wallee\PluginCore\Transaction\TransactionContext;
@@ -37,7 +39,11 @@ use Wallee\Sdk\Model\PaymentMethodConfiguration as SdkPaymentMethodConfiguration
 use Wallee\Sdk\Model\PaymentMethodConfigurationListResponse;
 use Wallee\Sdk\Model\Transaction as SdkTransaction;
 use Wallee\Sdk\Model\TransactionCreate as SdkTransactionCreate;
+use Wallee\Sdk\Model\TransactionLineItemVersion as SdkTransactionLineItemVersion;
+use Wallee\Sdk\Model\TransactionLineItemVersionCreate as SdkTransactionLineItemVersionCreate;
+use Wallee\Sdk\Model\TransactionLineItemVersionState as SdkTransactionLineItemVersionState;
 use Wallee\Sdk\Model\TransactionState as SdkTransactionState;
+use Wallee\Sdk\Service\TransactionLineItemVersionsService as SdkTransactionLineItemVersionsService;
 use Wallee\Sdk\Service\TransactionsService as SdkTransactionsService;
 use Wallee\PluginCore\SharedKernel\SearchFilter;
 use Wallee\PluginCore\SharedKernel\SearchOperator;
@@ -46,8 +52,17 @@ use Wallee\PluginCore\Transaction\TransactionSearchCriteria;
 class TransactionGatewayTest extends TestCase
 {
     private TransactionGateway $gateway;
+    private const EXPECTED_EXPAND = [
+        'billingAddress',
+        'lineItems',
+        'paymentConnectorConfiguration.paymentMethodConfiguration',
+        'shippingAddress',
+        'token',
+    ];
+
     private MockObject|LoggerInterface $logger;
     private MockObject|SdkProvider $sdkProvider;
+    private MockObject|SdkTransactionLineItemVersionsService $sdkLineItemVersionsService;
     private MockObject|SdkTransactionsService $sdkTransactionsService;
     private MockObject|Settings $settings;
 
@@ -75,10 +90,12 @@ class TransactionGatewayTest extends TestCase
     protected function setUp(): void
     {
         $this->sdkTransactionsService = $this->createMock(SdkTransactionsService::class);
+        $this->sdkLineItemVersionsService = $this->createMock(SdkTransactionLineItemVersionsService::class);
 
         $this->sdkProvider = $this->createMock(SdkProvider::class);
         $this->sdkProvider->method('getService')
             ->willReturnMap([
+                [SdkTransactionLineItemVersionsService::class, $this->sdkLineItemVersionsService],
                 [SdkTransactionsService::class, $this->sdkTransactionsService],
             ]);
 
@@ -97,7 +114,7 @@ class TransactionGatewayTest extends TestCase
         $context = new TransactionContext();
         $context->spaceId = 123;
         $context->merchantReference = 'MAPPING-TEST';
-        $context->currencyCode = 'CHF';
+        $context->currencyCode = new CurrencyCode('CHF');
         $context->language = 'en-US';
         $context->successUrl = new Url('http://success');
         $context->failedUrl = new Url('http://failed');
@@ -433,6 +450,24 @@ class TransactionGatewayTest extends TestCase
      * With no metaData or allowedPaymentMethodConfigurations set, both fields
      * must be omitted from the SDK payload rather than sent as empty arrays.
      */
+    public function testCreateTransactionSendsAutoConfirmationOnlyWhenEnabled(): void
+    {
+        $sent = [];
+        $this->sdkTransactionsService->method('postPaymentTransactions')
+            ->willReturnCallback(function (int $spaceId, SdkTransactionCreate $create) use (&$sent): SdkTransaction {
+                $sent[] = $create->getAutoConfirmationEnabled();
+
+                return $this->buildPendingSdkTransaction(785, 1);
+            });
+
+        $context = $this->buildMinimalContext();
+        $this->gateway->create($context);
+        $context->autoConfirmationEnabled = true;
+        $this->gateway->create($context);
+
+        $this->assertSame([false, true], $sent);
+    }
+
     public function testCreateTransactionOmitsMetaDataAndAllowedPaymentMethodConfigurationsWhenEmpty(): void
     {
         $context = $this->buildMinimalContext();
@@ -622,6 +657,19 @@ class TransactionGatewayTest extends TestCase
             'https://gateway.test/s/1/resource/payment/visa.svg',
             $transaction->paymentMethod->resolvedImageUrl,
         );
+    }
+
+    public function testFindMapsLanguage(): void
+    {
+        $sdkTransaction = new SdkTransaction();
+        $sdkTransaction->setId(456);
+        $sdkTransaction->setLinkedSpaceId(123);
+        $sdkTransaction->setState(SdkTransactionState::AUTHORIZED);
+        $sdkTransaction->setLanguage('de-CH');
+
+        $this->sdkTransactionsService->method('getPaymentTransactionsId')->willReturn($sdkTransaction);
+
+        $this->assertSame('de-CH', $this->gateway->find(123, 456)->language);
     }
 
     /**
@@ -842,7 +890,7 @@ class TransactionGatewayTest extends TestCase
             ->method('getPaymentTransactionsSearch')
             ->with(
                 $this->equalTo($spaceId),
-                $this->equalTo(null),
+                $this->equalTo(self::EXPECTED_EXPAND),
                 $this->equalTo(10),
                 $this->equalTo(null),
                 $this->equalTo('createdOn:DESC'), // Assert colon separator
@@ -858,7 +906,7 @@ class TransactionGatewayTest extends TestCase
         $context = new TransactionContext();
         $context->spaceId = 123;
         $context->merchantReference = 'UPDATE-TEST';
-        $context->currencyCode = 'CHF';
+        $context->currencyCode = new CurrencyCode('CHF');
         $context->language = 'en-US';
         $context->customerId = 'CUST-1';
         $context->billingAddress = new Address();
@@ -866,6 +914,15 @@ class TransactionGatewayTest extends TestCase
         $context->billingAddress->country = 'CH';
 
         return $context;
+    }
+
+    private function readTransaction(int $id, int $version): Transaction
+    {
+        $transaction = new Transaction();
+        $transaction->id = $id;
+        $transaction->version = $version;
+
+        return $transaction;
     }
 
     /**
@@ -1010,7 +1067,7 @@ class TransactionGatewayTest extends TestCase
             )
             ->willReturn($sdkTx);
 
-        $this->gateway->update(456, 1, $context);
+        $this->gateway->update($this->readTransaction(456, 1), $context);
     }
 
     /**
@@ -1052,7 +1109,7 @@ class TransactionGatewayTest extends TestCase
             )
             ->willReturn($sdkTx);
 
-        $this->gateway->update(456, 1, $context);
+        $this->gateway->update($this->readTransaction(456, 1), $context);
     }
 
     /**
@@ -1131,7 +1188,7 @@ class TransactionGatewayTest extends TestCase
             )
             ->willReturn($this->buildPendingSdkTransaction(788, 2));
 
-        $this->gateway->update(456, 1, $context);
+        $this->gateway->update($this->readTransaction(456, 1), $context);
     }
 
     /**
@@ -1176,7 +1233,7 @@ class TransactionGatewayTest extends TestCase
             )
             ->willReturn($this->buildPendingSdkTransaction(790, 2));
 
-        $this->gateway->update(456, 1, $context);
+        $this->gateway->update($this->readTransaction(456, 1), $context);
     }
 
     private function buildContextWithBillingIdentityAndShippingAddress(): TransactionContext
@@ -1262,7 +1319,7 @@ class TransactionGatewayTest extends TestCase
             )
             ->willReturn($this->buildPendingSdkTransaction(456, 2));
 
-        $this->gateway->update(456, 1, $context);
+        $this->gateway->update($this->readTransaction(456, 1), $context);
     }
 
     #[DataProvider('missingCustomerIdProvider')]
@@ -1280,7 +1337,7 @@ class TransactionGatewayTest extends TestCase
             )
             ->willReturn($this->buildPendingSdkTransaction(456, 2));
 
-        $this->gateway->update(456, 1, $context);
+        $this->gateway->update($this->readTransaction(456, 1), $context);
     }
 
     /**
@@ -1315,7 +1372,7 @@ class TransactionGatewayTest extends TestCase
             )
             ->willReturn($sdkTx);
 
-        $this->gateway->update(456, 1, $context);
+        $this->gateway->update($this->readTransaction(456, 1), $context);
     }
 
     /**
@@ -1346,7 +1403,7 @@ class TransactionGatewayTest extends TestCase
             )
             ->willReturn($sdkTx);
 
-        $this->gateway->update(456, 1, $context);
+        $this->gateway->update($this->readTransaction(456, 1), $context);
     }
 
     public function testUpdateMarksVersionConflictAsRetryable(): void
@@ -1355,7 +1412,7 @@ class TransactionGatewayTest extends TestCase
             ->willThrowException(new ApiException('Conflict', 409));
 
         try {
-            $this->gateway->update(456, 1, $this->buildMinimalContext());
+            $this->gateway->update($this->readTransaction(456, 1), $this->buildMinimalContext());
             $this->fail('Expected a TransactionException to be thrown.');
         } catch (TransactionException $e) {
             $this->assertTrue($e->isRetryable());
@@ -1369,7 +1426,7 @@ class TransactionGatewayTest extends TestCase
             ->willThrowException(new ApiException('Connection failed', 0));
 
         try {
-            $this->gateway->update(456, 1, $this->buildMinimalContext());
+            $this->gateway->update($this->readTransaction(456, 1), $this->buildMinimalContext());
             $this->fail('Expected a TransactionException to be thrown.');
         } catch (TransactionException $e) {
             $this->assertTrue($e->isRetryable());
@@ -1383,7 +1440,7 @@ class TransactionGatewayTest extends TestCase
             ->willThrowException(new \RuntimeException('Something else went wrong.'));
 
         try {
-            $this->gateway->update(456, 1, $this->buildMinimalContext());
+            $this->gateway->update($this->readTransaction(456, 1), $this->buildMinimalContext());
             $this->fail('Expected a TransactionException to be thrown.');
         } catch (TransactionException $e) {
             $this->assertFalse($e->isRetryable());
@@ -1406,7 +1463,7 @@ class TransactionGatewayTest extends TestCase
     {
         $this->sdkTransactionsService->expects($this->once())
             ->method('getPaymentTransactionsId')
-            ->with(456, 1, ['billingAddress', 'shippingAddress', 'lineItems', 'token'])
+            ->with(456, 1, self::EXPECTED_EXPAND)
             ->willReturn($this->minimalSdkTransaction(456, 1));
 
         $this->assertNotNull($this->gateway->find(1, 456));
@@ -1416,7 +1473,7 @@ class TransactionGatewayTest extends TestCase
     {
         $this->sdkTransactionsService->expects($this->once())
             ->method('getPaymentTransactionsId')
-            ->with(456, 1, ['billingAddress', 'shippingAddress', 'lineItems', 'token'])
+            ->with(456, 1, self::EXPECTED_EXPAND)
             ->willReturn($this->minimalSdkTransaction(456, 1));
 
         $this->assertSame(456, $this->gateway->get(1, 456)->id);
@@ -1524,5 +1581,109 @@ class TransactionGatewayTest extends TestCase
         $this->gateway->search(123, $criteria);
 
         return $captured;
+    }
+
+    public function testUpdateLineItemsMapsAFailedChange(): void
+    {
+        $failureReason = new SdkFailureReason();
+        $failureReason->setDescription(['en-US' => 'Declined by the issuer']);
+        $sdkVersion = $this->sdkLineItemVersion(SdkTransactionLineItemVersionState::FAILED);
+        $sdkVersion->setFailureReason($failureReason);
+        $this->sdkLineItemVersionsService->method('postPaymentTransactionsLineItemVersions')->willReturn($sdkVersion);
+
+        $version = $this->gateway->updateLineItems(1, 456, new LineItemCollection($this->shirt()));
+
+        $this->assertSame(LineItemVersionState::FAILED, $version->state);
+        $this->assertSame('Declined by the issuer', $version->failureReason?->localize('en-US'));
+    }
+
+    public function testUpdateLineItemsSendsTheNewListAndReturnsTheChange(): void
+    {
+        $this->sdkLineItemVersionsService->expects($this->once())
+            ->method('postPaymentTransactionsLineItemVersions')
+            ->with(1, $this->callback(static fn (SdkTransactionLineItemVersionCreate $sent): bool => $sent->getTransaction() === 456
+                && count($sent->getLineItems()) === 1
+                && $sent->getLineItems()[0]->getUniqueId() === 'shirt'
+                && $sent->getLineItems()[0]->getAmountIncludingTax() === 30.00))
+            ->willReturn($this->sdkLineItemVersion(SdkTransactionLineItemVersionState::SUCCESSFUL));
+
+        $version = $this->gateway->updateLineItems(1, 456, new LineItemCollection($this->shirt()));
+
+        $this->assertSame(9, $version->id);
+        $this->assertSame(456, $version->linkedTransactionId);
+        $this->assertSame(LineItemVersionState::SUCCESSFUL, $version->state);
+        $this->assertSame(30.00, $version->amount);
+        $this->assertNull($version->failureReason);
+    }
+
+    /**
+     * The API ignores the line items of a request that repeats an external ID.
+     */
+    public function testUpdateLineItemsUsesANewExternalIdForEveryCall(): void
+    {
+        $externalIds = [];
+        $this->sdkLineItemVersionsService->method('postPaymentTransactionsLineItemVersions')->willReturnCallback(
+            function (int $spaceId, SdkTransactionLineItemVersionCreate $sent) use (&$externalIds): SdkTransactionLineItemVersion {
+                $externalIds[] = $sent->getExternalId();
+
+                return $this->sdkLineItemVersion(SdkTransactionLineItemVersionState::SUCCESSFUL);
+            },
+        );
+
+        $this->gateway->updateLineItems(1, 456, new LineItemCollection($this->shirt()));
+        $this->gateway->updateLineItems(1, 456, new LineItemCollection($this->shirt()));
+
+        $this->assertCount(2, array_unique($externalIds));
+    }
+
+    public function testUpdateLineItemsWrapsApiErrors(): void
+    {
+        $this->sdkLineItemVersionsService->method('postPaymentTransactionsLineItemVersions')->willThrowException(new \RuntimeException('Total too high'));
+
+        $this->expectException(TransactionException::class);
+
+        $this->gateway->updateLineItems(1, 456, new LineItemCollection($this->shirt()));
+    }
+
+    private function sdkLineItemVersion(string $state): SdkTransactionLineItemVersion
+    {
+        $sdkVersion = new SdkTransactionLineItemVersion();
+        $sdkVersion->setId(9);
+        $sdkVersion->setLinkedTransaction(456);
+        $sdkVersion->setState($state);
+        $sdkVersion->setAmount(30.00);
+
+        return $sdkVersion;
+    }
+
+    private function shirt(): LineItem
+    {
+        $item = new LineItem();
+        $item->uniqueId = 'shirt';
+        $item->sku = 'shirt';
+        $item->name = 'T-shirt';
+        $item->quantity = 1;
+        $item->type = LineItem::TYPE_PRODUCT;
+        $item->amountIncludingTax = 30.00;
+
+        return $item;
+    }
+
+    public function testCreateSendsCleanAddressAndShippingMethod(): void
+    {
+        $context = $this->buildMinimalContext();
+        $context->billingAddress->street = "Bahnhofstrasse\u{200B} 1";
+        $context->shippingMethod = "Standard\x00" . str_repeat('a', 250);
+
+        $this->sdkTransactionsService->expects($this->once())
+            ->method('postPaymentTransactions')
+            ->with(
+                $this->equalTo(123),
+                $this->callback(fn (SdkTransactionCreate $create) => $create->getBillingAddress()->getStreet() === 'Bahnhofstrasse 1'
+                    && $create->getShippingMethod() === 'Standard' . str_repeat('a', 192)),
+            )
+            ->willReturn($this->buildPendingSdkTransaction(803, 1));
+
+        $this->gateway->create($context);
     }
 }

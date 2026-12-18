@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Tests\Refund;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItem;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItemCollection;
@@ -12,6 +13,25 @@ use Wallee\PluginCore\Refund\Type;
 
 class RefundContextTest extends TestCase
 {
+    /**
+     * @return array<string, array{string}>
+     */
+    public static function invalidExternalIdProvider(): array
+    {
+        return [
+            'empty' => [''],
+            'longer than 100 characters' => [str_repeat('a', 101)],
+        ];
+    }
+
+    #[DataProvider('invalidExternalIdProvider')]
+    public function testAnInvalidExternalIdIsRejected(string $externalId): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        $this->expectExceptionMessage('externalId must be 1 to 100 characters long.');
+
+        new RefundContext(1001, 10.50, 'REF-001-REQ', Type::MERCHANT_INITIATED_ONLINE, $externalId);
+    }
     public function testToString(): void
     {
         $context = new RefundContext(
@@ -19,6 +39,7 @@ class RefundContextTest extends TestCase
             10.50,
             'REF-001-REQ',
             Type::MERCHANT_INITIATED_ONLINE,
+            'refund-1',
             new RefundLineItemCollection(new RefundLineItem('ITEM-1', 1.0, 10.50)),
         );
 
@@ -31,7 +52,7 @@ class RefundContextTest extends TestCase
         $this->assertEquals('REF-001-REQ', $decoded['merchantReference']);
         $this->assertArrayHasKey('type', $decoded);
         $this->assertEquals(
-            [['uniqueId' => 'ITEM-1', 'returnedQuantity' => 1.0, 'unitPriceReduction' => 10.50]],
+            [['uniqueId' => 'ITEM-1', 'returnedQuantity' => 1.0, 'amount' => 10.50]],
             $decoded['lineItems'],
         );
     }
@@ -43,8 +64,8 @@ class RefundContextTest extends TestCase
             10.50,
             'REF-001-REQ',
             Type::MERCHANT_INITIATED_ONLINE,
-            new RefundLineItemCollection(new RefundLineItem('ITEM-1', 1.0, 10.50)),
             'external-1',
+            new RefundLineItemCollection(new RefundLineItem('ITEM-1', 1.0, 10.50)),
         );
 
         $stripped = $context->withoutLineItems();

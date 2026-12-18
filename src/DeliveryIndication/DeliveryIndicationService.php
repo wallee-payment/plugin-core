@@ -37,6 +37,9 @@ class DeliveryIndicationService
     /**
      * Finds the delivery indication raised for a transaction.
      *
+     * Each capture raises its own indication. When a transaction was captured more than
+     * once, this returns the newest one, which belongs to the latest capture.
+     *
      * Intended for consumers that hold a transaction — an order record, typically —
      * but not the ID of the indication itself, which the Wallee Portal assigns.
      *

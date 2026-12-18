@@ -50,6 +50,7 @@ echo "Reading context of Transaction ID: $transactionId\n";
 $transactionService = new TransactionService(
     new TransactionGateway($sdkProvider, $logger, $settings),
     new LineItemConsistencyService($settings, $logger),
+    $settings,
     $logger,
 );
 

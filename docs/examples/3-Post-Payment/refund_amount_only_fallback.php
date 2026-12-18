@@ -32,14 +32,12 @@ namespace MyPlugin\ExampleRefundImplementation;
  */
 
 use Wallee\PluginCore\Examples\Common\TransactionIdLoader;
-use Wallee\PluginCore\GlobalData\Currency\CurrencyRoundingService;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
 use Wallee\PluginCore\Refund\Exception\InvalidRefundException;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItem;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItemCollection;
 use Wallee\PluginCore\Refund\Refund;
-use Wallee\PluginCore\Refund\RefundCalculator;
 use Wallee\PluginCore\Refund\RefundContext;
 use Wallee\PluginCore\Refund\RefundService;
 use Wallee\PluginCore\Refund\Type as TypeEnum;
@@ -69,7 +67,7 @@ try {
 
 $transactionGateway = new TransactionGateway($sdkProvider, $logger, $settings);
 $consistency = new LineItemConsistencyService($settings, $logger);
-$transactionService = new TransactionService($transactionGateway, $consistency, $logger);
+$transactionService = new TransactionService($transactionGateway, $consistency, $settings, $logger);
 $invoiceService = new InvoiceService(new InvoiceGateway($sdkProvider, $logger), $logger);
 $refundService = new RefundService(new RefundGateway($sdkProvider, $logger), $transactionService, $invoiceService, $logger);
 
@@ -99,6 +97,10 @@ function printRefund(Refund $refund): void
     echo " > Line items on the refund: " . ($refund->lineItems === null ? 'not reported' : count($refund->lineItems)) . "\n";
 }
 
+// Your ID for each refund. In a shop, use the ID of the credit note and save it with the refund:
+// a retry has to send the same one. Here, every run of the script makes new refunds.
+$creditNoteId = 'credit-note-' . time();
+
 echo "Credit notes on transaction $transactionId\n";
 
 $line = findLineToReturn($refundService, $spaceId, $transactionId);
@@ -106,10 +108,10 @@ if ($line === null) {
     exit("SKIPPED: No product line with 2 units or more is left on transaction $transactionId.\n");
 }
 
-$currencyCode = $transactionService->getTransaction($spaceId, $transactionId)->currency ?? 'EUR';
-$returnedLine = new RefundLineItem(uniqueId: $line->uniqueId, returnedQuantity: $returnedQuantity, unitPriceReduction: 0.0);
-$lineValue = RefundCalculator::calculateReduction($line, $returnedLine, $currencyCode);
-$creditNoteTotal = CurrencyRoundingService::round($lineValue + $shipping, $currencyCode);
+$currencyCode = $transactionService->getTransaction($spaceId, $transactionId)->requireCurrency();
+$returnedLine = new RefundLineItem(uniqueId: $line->uniqueId, returnedQuantity: $returnedQuantity);
+$lineValue = $refundService->calculateRefundAmount($spaceId, $transactionId, new RefundLineItemCollection($returnedLine));
+$creditNoteTotal = $currencyCode->round($lineValue + $shipping);
 
 echo "Each credit note returns $returnedQuantity of the {$line->quantity} × {$line->name} (worth $lineValue).\n";
 echo "With $shipping of shipping, a credit note's total is $creditNoteTotal $currencyCode.\n";
@@ -130,6 +132,7 @@ try {
         amount: $creditNoteTotal,
         merchantReference: 'credit-note-step-1',
         type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+        externalId: "$creditNoteId-1",
         lineItems: new RefundLineItemCollection($returnedLine),
     ));
     exit("UNEXPECTED: The refund was not rejected.\n");
@@ -154,6 +157,7 @@ try {
         amount: null, // Computed from the line items.
         merchantReference: 'credit-note-step-2',
         type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+        externalId: "$creditNoteId-2",
         lineItems: new RefundLineItemCollection($returnedLine),
     ));
     echo "Refunded with line items:\n";
@@ -179,10 +183,9 @@ $line = findLineToReturn($refundService, $spaceId, $transactionId, $line->unique
 if ($line === null || $line->quantity < $returnedQuantity) {
     exit("SKIPPED: No unit is left on the line after step 2.\n");
 }
-$returnedLine = new RefundLineItem(uniqueId: $line->uniqueId, returnedQuantity: $returnedQuantity, unitPriceReduction: 0.0);
-$creditNoteTotal = CurrencyRoundingService::round(
-    RefundCalculator::calculateReduction($line, $returnedLine, $currencyCode) + $shipping,
-    $currencyCode,
+$returnedLine = new RefundLineItem(uniqueId: $line->uniqueId, returnedQuantity: $returnedQuantity);
+$creditNoteTotal = $currencyCode->round(
+    $refundService->calculateRefundAmount($spaceId, $transactionId, new RefundLineItemCollection($returnedLine)) + $shipping,
 );
 
 try {
@@ -191,6 +194,7 @@ try {
         amount: $creditNoteTotal,
         merchantReference: 'credit-note-step-3',
         type: TypeEnum::MERCHANT_INITIATED_ONLINE,
+        externalId: "$creditNoteId-3",
         lineItems: new RefundLineItemCollection($returnedLine),
         allowAmountOnlyFallback: true,
     ));

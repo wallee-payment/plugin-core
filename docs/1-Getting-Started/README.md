@@ -8,8 +8,8 @@ Read this chapter in order — the later chapters take all of it for granted.
 
 ### Initial Setup
 
-- **[Installation](Installation.md)** — Requirements, the Composer install, wiring `SdkProvider` with your credentials, and the logger every service takes.
-- **[Plugin Identification](PluginIdentification.md)** — The four headers naming your shop system and plugin version, which make a support case traceable back to a concrete installation.
+- **[Installation](Installation.md)** — Requirements, the Composer install, wiring `SdkProvider` with your credentials, the logger every service takes, and checking that the credentials work.
+- **[Plugin Identification](PluginIdentification.md)** — The four headers naming your shop system and plugin version, which make a support case traceable back to a concrete installation, and headers you send with single operations.
 
 ### Core Concepts
 

@@ -68,13 +68,14 @@ class DeliveryIndicationGateway implements DeliveryIndicationGatewayInterface
 
         try {
             // Search takes the space first, unlike this SDK's single-entity operations.
-            // A transaction has at most one delivery indication, hence the limit of 1.
+            // Each capture raises its own delivery indication; the newest one belongs to the
+            // latest capture, which decides the transaction's outcome.
             $response = $this->service->getPaymentDeliveryIndicationsSearch(
                 $spaceId,
                 null,
                 1,
                 null,
-                null,
+                'id:DESC',
                 $query,
             );
         } catch (\Throwable $e) {

@@ -54,4 +54,15 @@ class TaxTest extends TestCase
         $tax = new Tax('VAT', 19.0);
         $this->assertJsonStringEqualsJsonString('{"title":"VAT","rate":19.0}', (string)$tax);
     }
+
+    public function testInvisibleCharactersAreRemovedFromTheTitle(): void
+    {
+        $this->assertSame('VAT', (new Tax("V\u{200B}AT", 19.0))->title);
+    }
+
+    public function testInvisibleCharactersDoNotCountTowardsTheMinimumLength(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        new Tax("A\u{200B}", 19.0);
+    }
 }

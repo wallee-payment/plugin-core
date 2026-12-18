@@ -11,7 +11,7 @@ namespace Wallee\Example;
  *
  * - LanguageCollection::findPrimary() to turn a shop's two-letter locale into
  *   the concrete IETF variant the Wallee Portal expects.
- * - CurrencyRoundingService::round() to round an amount to the decimal places
+ * - CurrencyCode::round() to round an amount to the decimal places
  *   the currency actually uses.
  * - Caching label descriptors and their groups, since that catalogue is
  *   global and rarely changes — see step 4 below.
@@ -34,7 +34,7 @@ namespace Wallee\Example;
 use Wallee\PluginCore\Examples\Common\EnvSettingsProvider;
 use Wallee\PluginCore\Examples\Common\SimpleCache;
 use Wallee\PluginCore\Examples\Common\SimpleLogger;
-use Wallee\PluginCore\GlobalData\Currency\CurrencyRoundingService;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\GlobalData\Exception\GlobalDataException;
 use Wallee\PluginCore\GlobalData\GlobalDataService;
 use Wallee\PluginCore\Sdk\SdkProvider;
@@ -96,7 +96,7 @@ try {
     }
 
     // Look one up by its ISO 4217 code, e.g. to validate the shop's configured currency.
-    $chf = $currencies->findByCurrencyCode('CHF');
+    $chf = $currencies->findByCurrencyCode(new CurrencyCode('CHF'));
     echo "  CHF supported: " . ($chf !== null ? 'yes' : 'no') . "\n";
 
     // -----------------------------------------------------------------
@@ -191,20 +191,20 @@ try {
     // -----------------------------------------------------------------
     // 5. Currency-correct rounding
     // -----------------------------------------------------------------
-    // CurrencyRoundingService is static and needs no API call — it lives in the
-    // same namespace as the Currency entity because it answers the same question:
-    // how many decimals does this currency actually use?
+    // A CurrencyCode knows how many decimals its currency uses, without an API call.
+    // Create it from the code your shop has on the order.
     echo "\nRounding 1500.756 / 10.1256 / 10.126 by currency:\n";
 
-    foreach (['JPY' => 1500.756, 'KWD' => 10.1256, 'EUR' => 10.126] as $currencyCode => $amount) {
-        $decimals = CurrencyRoundingService::decimalsFor($currencyCode);
-        $rounded = CurrencyRoundingService::round($amount, $currencyCode);
+    foreach (['JPY' => 1500.756, 'KWD' => 10.1256, 'EUR' => 10.126] as $code => $amount) {
+        $currencyCode = new CurrencyCode($code);
+        $decimals = $currencyCode->decimals();
+        $rounded = $currencyCode->round($amount);
         echo "  {$currencyCode} ({$decimals} decimals): {$amount} -> {$rounded}\n";
     }
 
-    // Amounts should be compared through the service too, so a difference below
+    // Amounts should be compared through it too, so a difference below
     // the currency's smallest unit is not mistaken for a real mismatch.
-    $equal = CurrencyRoundingService::areAmountsEqual(10.1261, 10.1259, 'KWD');
+    $equal = (new CurrencyCode('KWD'))->areAmountsEqual(10.1261, 10.1259);
     echo "  KWD 10.1261 == 10.1259 at 3 decimals: " . ($equal ? 'yes' : 'no') . "\n";
 } catch (GlobalDataException $e) {
     // One exception type covers all five lookups.

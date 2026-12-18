@@ -8,6 +8,7 @@ require_once __DIR__ . '/../Common/bootstrap.php';
 use Wallee\PluginCore\Address\Address;
 use Wallee\PluginCore\Customer\CompanyDetails;
 use Wallee\PluginCore\Customer\PersonalDetails;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
@@ -42,7 +43,7 @@ $gateway = new TransactionGateway($sdkProvider, $logger, $settings);
 
 $consistency = new LineItemConsistencyService($settings, $logger);
 
-$service = new TransactionService($gateway, $consistency, $logger);
+$service = new TransactionService($gateway, $consistency, $settings, $logger);
 
 // Load Session
 try {
@@ -59,7 +60,7 @@ function create_base_context($spaceId, $txId, $ref): TransactionContext
     $context = new TransactionContext();
     $context->spaceId = (int)$spaceId;
     $context->merchantReference = $ref;
-    $context->currencyCode = 'CHF';
+    $context->currencyCode = new CurrencyCode('CHF');
     $context->language = 'en-US';
     $context->transactionId = $txId;
 
@@ -210,9 +211,42 @@ echo " > Sometime later...\n";
 sleep(5);
 
 // ==================================================================================
-// UPDATE 4: SHIP TO A DIFFERENT RECIPIENT
+// UPDATE 4: A LINE AMOUNT WITH MORE DECIMALS THAN THE CURRENCY
 // ==================================================================================
-echo "\n--- [Update 4] Shipping the order to a private recipient ---\n";
+echo "\n--- [Update 4] Adding an engraving at 3.335 CHF per letter ---\n";
+
+// The shop computes 3 letters at 3.335 CHF = 10.005 CHF. CHF has 2 decimals and
+// the API rejects 10.005, so PluginCore sends the line rounded to 10.01 CHF.
+$item4 = new LineItem();
+$item4->uniqueId = 'engraving';
+$item4->sku = 'engraving';
+$item4->name = 'Engraving (3 letters)';
+$item4->quantity = 3;
+$item4->amountIncludingTax = 10.005; // 3 * 3.335
+$item4->type = LineItem::TYPE_PRODUCT;
+$item4->addTax(new Tax('VAT', 7.7));
+
+$context->lineItems = new LineItemCollection($item1, $item2, $item3, $item4);
+$context->expectedGrandTotal = 325.01;
+
+try {
+    $tx = $service->upsert($context, $persistence);
+    foreach ($tx->lineItems as $line) {
+        if ($line->uniqueId === 'engraving') {
+            echo " > Success. Engraving sent as {$line->amountIncludingTax} CHF. Tx ID: {$tx->id}\n";
+        }
+    }
+} catch (\Exception $e) {
+    exit(" > Error: " . $e->getMessage() . "\n");
+}
+
+echo " > Sometime later...\n";
+sleep(5);
+
+// ==================================================================================
+// UPDATE 5: SHIP TO A DIFFERENT RECIPIENT
+// ==================================================================================
+echo "\n--- [Update 5] Shipping the order to a private recipient ---\n";
 
 // The customer keeps the company as billing contact but sends the parcel to
 // someone else's home. The shipping recipient gets its own identity: with only

@@ -49,7 +49,7 @@ $webhookService->synchronizeWebhooks(
 );
 ```
 
-Listeners that already exist are left alone, so running it again is safe. After registering new states for an entity, pass `force: true` to recreate its listener with the new state list.
+Listeners that already exist are left alone, so running it again is safe. After registering new states for an entity, or changing its `setNotifyEveryChange()` setting, pass `force: true` to recreate its listener.
 
 ### When the Callback Address Changes
 

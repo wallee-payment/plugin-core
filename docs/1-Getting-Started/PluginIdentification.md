@@ -64,6 +64,24 @@ $sdkProvider = new SdkProvider($settings, $providerThatReturnsNull);
 
 Only the combined header is transformed. `x-meta-shop-system` and `x-meta-shop-system-version` report exactly what you passed in, casing and patch version included.
 
+## Headers for Single Calls
+
+Some headers belong to one operation only, such as a value your plugin reports for that call alone. `TransactionService`, `RefundService`, `InvoiceService` and `RecurringTransactionService` send them with `withHeader()`:
+
+```php
+$transaction = $transactionService
+    ->withHeader('x-example-header', 'example-value')
+    ->upsert($context, $persistence);
+```
+
+`withHeader()` returns a copy of the service, and every API call of an operation you call on the copy sends the header. When `RefundService` or `RecurringTransactionService` reads a transaction or an invoice during the operation, that read sends it too. The service you called it on is unchanged and sends no extra header, so always call the operation on the returned copy. Chain `withHeader()` to send several headers.
+
+A header name starts with `x-` and contains only letters, digits and hyphens; names are lowercased. The four identification headers above, the SDK's `x-meta-sdk-*` headers and the authentication headers cannot be set, and a value must fit on one line. Anything else throws an `\InvalidArgumentException`.
+
+`RecurringTransactionService::processRecurringPayment()` marks the renewal it creates with `x-meta-subscription-transaction` itself, which lets the Wallee Portal report subscription usage. When your plugin creates renewal transactions through `TransactionService` instead, send that header with `withHeader('x-meta-subscription-transaction', '1')`.
+
+See [3_start_checkout.php](../examples/2-Checkout-Flow/3_start_checkout.php) for a runnable script.
+
 ## Your headers do not replace the SDK's
 
 The underlying SDK sends its own `x-meta-sdk-*` headers identifying the SDK version, language and provider. The identification headers are added alongside those; nothing is displaced on either API version.

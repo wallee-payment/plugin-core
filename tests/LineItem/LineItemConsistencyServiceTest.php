@@ -6,10 +6,10 @@ namespace Wallee\PluginCore\Tests\LineItem;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\LineItem\Exception\LineItemConsistencyException;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
-use Wallee\PluginCore\LineItem\RoundingStrategy;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Settings\Settings;
 use Wallee\PluginCore\Settings\SettingsProviderInterface;
@@ -18,13 +18,11 @@ class LineItemConsistencyServiceTest extends TestCase
 {
     private function createService(
         bool $enabled = true,
-        RoundingStrategy $strategy = RoundingStrategy::BY_LINE_ITEM,
         ?LoggerInterface $logger = null,
         ?int $maxMinorUnits = null,
     ): LineItemConsistencyService {
         $provider = $this->createMock(SettingsProviderInterface::class);
         $provider->method('getLineItemConsistencyEnabled')->willReturn($enabled);
-        $provider->method('getLineItemRoundingStrategy')->willReturn($strategy);
         $provider->method('getLineItemConsistencyMaxMinorUnits')->willReturn($maxMinorUnits);
 
         $settings = new Settings($provider);
@@ -45,7 +43,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item->quantity = 1;
         $item->amountIncludingTax = 10.00;
 
-        $result = $service->ensureConsistency([$item], 10.00, 'CHF');
+        $result = $service->ensureConsistency([$item], 10.00, new CurrencyCode('CHF'));
 
         $this->assertCount(1, $result);
     }
@@ -56,7 +54,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $logger->expects($this->once())
             ->method('info')
             ->with(
-                $this->stringContains("Line item discrepancy detected; appending 'Rounding Adjustment' line item to satisfy gateway validation."),
+                $this->stringContains("Line item discrepancy detected; appending 'Rounding Adjustment' line item so the charged amount matches the order total."),
                 [
                     'domain' => 'transaction',
                     'subdomain' => 'checkout',
@@ -71,7 +69,6 @@ class LineItemConsistencyServiceTest extends TestCase
 
         $service = $this->createService(
             true,
-            RoundingStrategy::BY_LINE_ITEM,
             $logger,
         );
 
@@ -83,7 +80,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item->amountIncludingTax = 9.98;
 
         // Expected 10.00, but item is 9.98 (Difference: 0.02)
-        $result = $service->ensureConsistency([$item], 10.00, 'CHF');
+        $result = $service->ensureConsistency([$item], 10.00, new CurrencyCode('CHF'));
 
         $this->assertCount(2, $result);
 
@@ -102,7 +99,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item->amountIncludingTax = 10.02;
 
         // Expected 10.00, but item is 10.02 (Difference: -0.02)
-        $result = $service->ensureConsistency([$item], 10.00, 'CHF');
+        $result = $service->ensureConsistency([$item], 10.00, new CurrencyCode('CHF'));
 
         $this->assertCount(2, $result);
         $items = $result->all();
@@ -122,7 +119,7 @@ class LineItemConsistencyServiceTest extends TestCase
 
         $this->expectExceptionMessage('exceeds safety threshold');
 
-        $service->ensureConsistency([$item], 10.00, 'CHF');
+        $service->ensureConsistency([$item], 10.00, new CurrencyCode('CHF'));
     }
 
     public function testDisabledConsistencyThrowsExceptionOnMismatch(): void
@@ -146,7 +143,6 @@ class LineItemConsistencyServiceTest extends TestCase
 
         $service = $this->createService(
             false,
-            RoundingStrategy::BY_LINE_ITEM,
             $logger,
         );
 
@@ -155,9 +151,62 @@ class LineItemConsistencyServiceTest extends TestCase
 
         $this->expectException(LineItemConsistencyException::class);
 
-        $service->ensureConsistency([$item], 10.00, 'CHF');
+        $service->ensureConsistency([$item], 10.00, new CurrencyCode('CHF'));
     }
 
+
+    public function testSanitizeNegativeLineItemsRoundsCappedDiscountsToTheCurrency(): void
+    {
+        // The API rejects an amount with more decimals than the currency has. A
+        // factor of 10/13 would make -5.384615... and -4.615384... here.
+        $product = new LineItem();
+        $product->amountIncludingTax = 10.00;
+        $product->type = LineItem::TYPE_PRODUCT;
+
+        $small = new LineItem();
+        $small->amountIncludingTax = -6.00;
+        $small->type = LineItem::TYPE_DISCOUNT;
+
+        $large = new LineItem();
+        $large->amountIncludingTax = -7.00;
+        $large->type = LineItem::TYPE_DISCOUNT;
+
+        $result = $this->createService()->sanitizeNegativeLineItems(
+            [$product, $small, $large],
+            new CurrencyCode('CHF'),
+        )->all();
+
+        $this->assertSame(-4.62, $result[1]->amountIncludingTax);
+        $this->assertSame(-5.38, $result[2]->amountIncludingTax);
+        $this->assertSame(0.0, round($result[0]->amountIncludingTax + $result[1]->amountIncludingTax + $result[2]->amountIncludingTax, 2));
+    }
+
+    public function testSanitizeNegativeLineItemsGivesTheRoundingDifferenceToTheLargestDiscount(): void
+    {
+        // Three equal thirds of 10 JPY round to 3 each; the largest discount
+        // takes the missing yen so the total is exactly zero.
+        $product = new LineItem();
+        $product->amountIncludingTax = 10.0;
+        $product->type = LineItem::TYPE_PRODUCT;
+
+        $discounts = [];
+        foreach ([-10.0, -10.0, -10.0] as $amount) {
+            $discount = new LineItem();
+            $discount->amountIncludingTax = $amount;
+            $discount->type = LineItem::TYPE_DISCOUNT;
+            $discounts[] = $discount;
+        }
+
+        $result = $this->createService()->sanitizeNegativeLineItems(
+            [$product, ...$discounts],
+            new CurrencyCode('JPY'),
+        )->all();
+
+        $this->assertSame([-4.0, -3.0, -3.0], array_map(
+            static fn (LineItem $item): float => $item->amountIncludingTax,
+            array_slice($result, 1),
+        ));
+    }
 
     public function testSanitizeNegativeLineItemsNoChangeForPositiveSum(): void
     {
@@ -166,7 +215,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item->amountIncludingTax = 100.00;
         $item->type = LineItem::TYPE_PRODUCT;
 
-        $result = $service->sanitizeNegativeLineItems([$item]);
+        $result = $service->sanitizeNegativeLineItems([$item], new CurrencyCode('CHF'));
         $this->assertEquals(100.00, $result->all()[0]->amountIncludingTax, );
     }
 
@@ -182,7 +231,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item2->amountIncludingTax = -150.00;
         $item2->type = LineItem::TYPE_DISCOUNT;
 
-        $result = $service->sanitizeNegativeLineItems([$item1, $item2]);
+        $result = $service->sanitizeNegativeLineItems([$item1, $item2], new CurrencyCode('CHF'));
 
         $this->assertEquals(100.00, $result->all()[0]->amountIncludingTax, );
         $this->assertEquals(-100.00, $result->all()[1]->amountIncludingTax, ); // Adjusted to -100
@@ -204,7 +253,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item3->amountIncludingTax = -100.00;
         $item3->type = LineItem::TYPE_DISCOUNT;
 
-        $result = $service->sanitizeNegativeLineItems([$item1, $item2, $item3]);
+        $result = $service->sanitizeNegativeLineItems([$item1, $item2, $item3], new CurrencyCode('CHF'));
 
         $this->assertEquals(100.00, $result->all()[0]->amountIncludingTax, );
         // Factor = (-200 - (-100)) / -200 = -100 / -200 = 0.5
@@ -226,7 +275,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item2->type = LineItem::TYPE_FEE; // Not a discount
 
         // Total = -50. No discount to heal.
-        $result = $service->sanitizeNegativeLineItems([$item1, $item2]);
+        $result = $service->sanitizeNegativeLineItems([$item1, $item2], new CurrencyCode('CHF'));
 
         $this->assertEquals(-100.00, $result->all()[1]->amountIncludingTax, ); // Should NOT be changed
     }
@@ -239,7 +288,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item1->amountIncludingTax = -100.00;
         $item1->type = LineItem::TYPE_DISCOUNT;
 
-        $result = $service->sanitizeNegativeLineItems([$item1]);
+        $result = $service->sanitizeNegativeLineItems([$item1], new CurrencyCode('CHF'));
 
         $this->assertEquals(0.00, $result->all()[0]->amountIncludingTax, );
     }
@@ -264,7 +313,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item = new LineItem();
         $item->amountIncludingTax = $itemAmount;
 
-        $items = $this->createService()->ensureConsistency([$item], $expectedTotal, $currency)->all();
+        $items = $this->createService()->ensureConsistency([$item], $expectedTotal, new CurrencyCode($currency))->all();
 
         $this->assertCount(2, $items);
         $this->assertSame('rounding-adjustment', $items[1]->uniqueId);
@@ -292,7 +341,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $this->expectException(LineItemConsistencyException::class);
         $this->expectExceptionMessage($message);
 
-        $this->createService()->ensureConsistency([$item], $expectedTotal, $currency);
+        $this->createService()->ensureConsistency([$item], $expectedTotal, new CurrencyCode($currency));
     }
 
     public function testAConfiguredHigherCapAllowsALargerGap(): void
@@ -300,7 +349,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $item = new LineItem();
         $item->amountIncludingTax = 10.00;
 
-        $items = $this->createService(maxMinorUnits: 50)->ensureConsistency([$item], 10.50, 'EUR')->all();
+        $items = $this->createService(maxMinorUnits: 50)->ensureConsistency([$item], 10.50, new CurrencyCode('EUR'))->all();
 
         $this->assertCount(2, $items);
         $this->assertEqualsWithDelta(0.50, $items[1]->amountIncludingTax, 0.0000001);
@@ -314,7 +363,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $this->expectException(LineItemConsistencyException::class);
         $this->expectExceptionMessage('Rounding difference (0.51 EUR) exceeds safety threshold (0.50 EUR).');
 
-        $this->createService(maxMinorUnits: 50)->ensureConsistency([$item], 10.51, 'EUR');
+        $this->createService(maxMinorUnits: 50)->ensureConsistency([$item], 10.51, new CurrencyCode('EUR'));
     }
 
     public function testANegativeCapIsRejected(): void
@@ -325,7 +374,7 @@ class LineItemConsistencyServiceTest extends TestCase
         $this->expectException(\InvalidArgumentException::class);
         $this->expectExceptionMessage('The line item consistency cap must not be negative, -1 given.');
 
-        $this->createService(maxMinorUnits: -1)->ensureConsistency([$item], 10.01, 'EUR');
+        $this->createService(maxMinorUnits: -1)->ensureConsistency([$item], 10.01, new CurrencyCode('EUR'));
     }
 
     public function testDisabledConsistencyRejectsEvenAOneMinorUnitGapInAZeroDecimalCurrency(): void
@@ -336,6 +385,68 @@ class LineItemConsistencyServiceTest extends TestCase
         $this->expectException(LineItemConsistencyException::class);
         $this->expectExceptionMessage('auto-correction is DISABLED');
 
-        $this->createService(enabled: false)->ensureConsistency([$item], 1001.0, 'JPY');
+        $this->createService(enabled: false)->ensureConsistency([$item], 1001.0, new CurrencyCode('JPY'));
+    }
+    /**
+     * @return array<string, array{string, float, float}>
+     */
+    public static function amountWithTooManyDecimalsProvider(): array
+    {
+        return [
+            'CHF 10.005' => ['CHF', 10.005, 10.01],
+            'JPY 1500.4' => ['JPY', 1500.4, 1500.0],
+            'KWD 10.1256' => ['KWD', 10.1256, 10.126],
+        ];
+    }
+    public function testAdjustsTheTotalToTheRoundedLineItems(): void
+    {
+        $items = [];
+        foreach (['a', 'b', 'c'] as $id) {
+            $item = new LineItem();
+            $item->uniqueId = $id;
+            $item->amountIncludingTax = 0.005;
+            $items[] = $item;
+        }
+
+        // Each line is sent as 0.01, so 0.03 in total: 0.01 more than the order.
+        $result = $this->createService()->ensureConsistency($items, 0.02, new CurrencyCode('CHF'))->all();
+
+        $this->assertCount(4, $result);
+        $this->assertSame(0.01, $result[0]->amountIncludingTax);
+        $this->assertSame(-0.01, $result[3]->amountIncludingTax);
+        $this->assertSame(LineItem::TYPE_DISCOUNT, $result[3]->type);
+    }
+    public function testATotalWithTooManyDecimalsNeedsNoAdjustment(): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = 10.00;
+
+        $result = $this->createService()->ensureConsistency([$item], 10.004, new CurrencyCode('CHF'));
+
+        $this->assertCount(1, $result);
+    }
+    public function testLeavesTheShopsLineItemsUnchanged(): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = 10.005;
+        $item->discountIncludingTax = 1.234;
+
+        $this->createService()->ensureConsistency([$item], 10.01, new CurrencyCode('CHF'));
+
+        $this->assertSame(10.005, $item->amountIncludingTax);
+        $this->assertSame(1.234, $item->discountIncludingTax);
+    }
+    #[DataProvider('amountWithTooManyDecimalsProvider')]
+    public function testRoundsEachLineItemToTheCurrency(string $currency, float $amount, float $rounded): void
+    {
+        $item = new LineItem();
+        $item->amountIncludingTax = $amount;
+        $item->discountIncludingTax = $amount;
+
+        $items = $this->createService()->ensureConsistency([$item], $rounded, new CurrencyCode($currency))->all();
+
+        $this->assertCount(1, $items);
+        $this->assertSame($rounded, $items[0]->amountIncludingTax);
+        $this->assertSame($rounded, $items[0]->discountIncludingTax);
     }
 }

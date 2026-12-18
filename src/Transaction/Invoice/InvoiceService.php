@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Transaction\Invoice;
 
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareInterface;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
@@ -18,8 +20,9 @@ use Wallee\PluginCore\Log\LoggerInterface;
  * exceptions that are already domain exceptions.
  */
 #[LogContext(domain: 'invoice')]
-class InvoiceService
+class InvoiceService implements RequestHeaderAwareInterface
 {
+    use RequestHeaderAwareTrait;
     use DomainLoggerTrait;
 
     /**

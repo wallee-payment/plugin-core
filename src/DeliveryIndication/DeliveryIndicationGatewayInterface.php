@@ -30,10 +30,10 @@ interface DeliveryIndicationGatewayInterface
      * Intended for consumers that hold a transaction — an order record, typically —
      * but not the ID of the indication itself, which the Wallee Portal assigns.
      *
-     * A transaction has at most one delivery indication. Having none is an ordinary
-     * outcome rather than an error: the payment may not be captured yet, or may not
-     * have been selected for review at all. That case is reported as null, so callers
-     * do not have to catch an exception to handle the common path.
+     * Each capture raises its own delivery indication; this returns the newest one,
+     * which belongs to the latest capture. Having none is an ordinary outcome rather
+     * than an error: the payment may not be captured yet. That case is reported as
+     * null, so callers do not have to catch an exception to handle it.
      *
      * @param int $spaceId The ID of the space the transaction belongs to.
      * @param int $transactionId The ID of the transaction to find the indication for.

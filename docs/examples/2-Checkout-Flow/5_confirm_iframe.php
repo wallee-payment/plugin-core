@@ -38,7 +38,7 @@ $persistence = new FilePersistence(__DIR__ . '/session.json');
 $gateway = new TransactionGateway($sdkProvider, $logger, $settings);
 $consistency = new LineItemConsistencyService($settings, $logger);
 
-$service = new TransactionService($gateway, $consistency, $logger);
+$service = new TransactionService($gateway, $consistency, $settings, $logger);
 $renderService = new IntegratedPaymentRenderService();
 
 // Load Session
@@ -63,6 +63,10 @@ try {
     // Pick the first one
     $method = $paymentMethods->first();
     echo "Selected Payment Method: " . $method->title->getDefault() . " (ID: " . $method->id . ")\n";
+
+    // The rendered button starts the payment right away, so the transaction is confirmed before
+    // it is shown. A shop does this once its own order exists.
+    $service->confirmTransaction((int)$spaceId, $transactionId);
 
     // Get JS URL
     $javascriptUrl = $service->getPaymentUrl((int)$spaceId, $transactionId)->value;

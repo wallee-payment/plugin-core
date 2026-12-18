@@ -18,6 +18,7 @@ interface StateFetcherInterface
      * @param Request $request The incoming request object.
      * @param int $entityId The ID of the primary entity associated with the webhook.
      * @return string The resolved state.
+     * @throws \InvalidArgumentException To ignore the webhook: it is logged and not delivered again.
      * @throws \Exception If the state cannot be resolved.
      */
     public function fetchState(Request $request, int $entityId): string;

@@ -100,6 +100,14 @@ class WebhookProcessor
                 return;
             }
 
+            // Same State Again
+            // Entities registered to notify on every change are also reported when
+            // something other than the state changed (e.g. a renamed payment method),
+            // so their listener has to run again instead of being treated as a duplicate.
+            if (empty($transitionPath) && $this->listenerRegistry->getNotifyEveryChange($webhookListener)) {
+                $transitionPath = [$remoteState];
+            }
+
             if (empty($transitionPath)) {
                 // Duplicate Webhook Handling
                 // Occurs when we receive a notification for a state we just finished processing.

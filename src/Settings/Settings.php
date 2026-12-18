@@ -4,8 +4,6 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Settings;
 
-use Wallee\PluginCore\LineItem\RoundingStrategy;
-
 /**
  * Provides access to validated configuration settings.
  * It uses a SettingsProviderInterface to fetch the raw values.
@@ -99,16 +97,6 @@ class Settings
         return $value;
     }
 
-    /**
-     * Gets the configured rounding strategy.
-     * Defaults to RoundingStrategy::BY_LINE_ITEM if missing.
-     */
-    public function getLineItemRoundingStrategy(): RoundingStrategy
-    {
-        // The provider returns ?RoundingStrategy, so we just check for null
-        return $this->provider->getLineItemRoundingStrategy() ?? RoundingStrategy::BY_LINE_ITEM;
-    }
-
     public function getIntegrationMode(): IntegrationMode
     {
         // Fallback is also PAYMENT_PAGE to be double safe
@@ -130,5 +118,15 @@ class Settings
 
         // Fallback to the production URL if no custom URL is provided.
         return 'https://app-wallee.com';
+    }
+
+    /**
+     * Checks if privacy mode is enabled: until the order is placed, transactions carry
+     * each address's country and no other personal data.
+     * Defaults to FALSE if not set.
+     */
+    public function isPrivacyModeEnabled(): bool
+    {
+        return $this->provider->getPrivacyModeEnabled() ?? false;
     }
 }

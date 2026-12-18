@@ -18,6 +18,12 @@ class LineItem
     public const TYPE_SHIPPING = 'SHIPPING';
     public const TYPE_FEE = 'FEE';
 
+    /**
+     * Identifies the line item within its transaction; refunds and captures name the
+     * line by it. Use your shop's own ID for the line. Two line items may use the same
+     * ID: before sending them, PluginCore keeps the first one's ID and adds `-2`, `-3`
+     * and so on to the others, and shortens an ID longer than 200 characters.
+     */
     public string $uniqueId;
     public string $sku;
     public string $name;
@@ -83,15 +89,15 @@ class LineItem
 
     /**
      * Normalizes this line item in place to satisfy gateway field
-     * constraints: truncates `name` and `sku` to the gateway's maximum
-     * lengths.
+     * constraints: repairs broken encoding in `name` and `sku` and truncates
+     * them to the gateway's maximum lengths.
      *
      * Call this after populating the line item and before handing it to a
      * gateway, so oversized shop data never reaches the API.
      */
     public function sanitize(): void
     {
-        $this->name = StringSanitizer::truncate($this->name, 150);
-        $this->sku = StringSanitizer::truncate($this->sku, 200);
+        $this->name = StringSanitizer::truncate(StringSanitizer::repairEncoding($this->name), 150);
+        $this->sku = StringSanitizer::truncate(StringSanitizer::repairEncoding($this->sku), 200);
     }
 }

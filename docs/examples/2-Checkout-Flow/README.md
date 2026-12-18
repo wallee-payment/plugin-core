@@ -42,7 +42,7 @@ php 4_modify_cart.php
 ```
 
 ### Step 3: Confirm Checkout
-You can choose from multiple integration modes to finalize the payment. Each script generates a simulation HTML file that you can open in your browser.
+You can choose from multiple integration modes to finalize the payment. Each script confirms the transaction, as a shop does when the customer places the order. A prints the payment page's URL, and B–D generate a simulation HTML file that you can open in your browser.
 
 #### A. Payment Page (Redirect)
 The simplest integration mode: redirects the user directly to the Wallee payment page.
@@ -68,8 +68,8 @@ Demonstrates the use of `renderJs()` and `getMetadata()` to build a custom check
 php 5_confirm_custom_ui.php
 ```
 
-#### E. Manual / Server-Side Confirmation (No Widget)
-For backend/MOTO orders or other flows where no payment widget is ever rendered, confirms the transaction directly server-to-server via `TransactionService::confirmTransaction()`. Unlike A–D, this does not open a browser — it prints the result to the console.
+#### E. Confirmation Without a Payment Form
+For backend/MOTO orders and other flows where the customer sees no payment form. Only confirms the transaction and prints the result to the console.
 ```bash
 php 5_confirm_manual.php [transaction_id]
 ```
@@ -79,6 +79,34 @@ Reads the transaction back and prints the environment (space view, language) and
 
 ```bash
 php 6_transaction_context.php [transaction_id]
+```
+
+### Two Lines With the Same ID
+Creates a transaction whose cart has the same product on two lines, both with the shop's ID `TSHIRT-RED`, and prints the IDs the transaction was created with.
+
+```bash
+php unique_line_item_ids.php
+```
+
+### Skip Unchanged Updates
+Upserts the same checkout twice, then with a changed quantity, then as the placed order, and prints the transaction's version after each step: it stays the same when the update is skipped.
+
+```bash
+php skip_unchanged_update.php
+```
+
+### Privacy Mode
+Creates a transaction in privacy mode with the country only, then sends the full data when the order is placed, and prints what the transaction holds after each step.
+
+```bash
+php privacy_mode.php
+```
+
+### A Coupon on a Cart With Two VAT Rates
+Creates a transaction whose 10.00 CHF coupon is split into one discount line per VAT rate, prints the discount lines with their taxes, then the IDs and amounts the transaction was created with.
+
+```bash
+php cart_discount.php
 ```
 
 ### Step 5: Show Why a Payment Failed

@@ -49,6 +49,16 @@ class CacheAwareTraitTest extends TestCase
             {
                 $this->forget($key);
             }
+
+            public function callRecall(string $key): mixed
+            {
+                return $this->recall($key);
+            }
+
+            public function callStore(string $key, mixed $value, int $defaultTtl = 60): void
+            {
+                $this->store($key, $value, $defaultTtl);
+            }
         };
     }
 
@@ -277,5 +287,52 @@ class CacheAwareTraitTest extends TestCase
         $this->subject->callForget('key');
 
         $this->addToAssertionCount(1);
+    }
+
+    public function testRecallAndStoreDoNothingWithoutACache(): void
+    {
+        $this->subject->callStore('key', 'value');
+
+        $this->assertNull($this->subject->callRecall('key'));
+    }
+
+    public function testRecallIsNullAndLogsAWarningWhenGetThrows(): void
+    {
+        $cache = $this->createMock(CacheInterface::class);
+        $cache->method('get')->willThrowException(new \RuntimeException('Connection refused'));
+        $this->sdkProvider->method('getCache')->willReturn($cache);
+        $this->logger->expects($this->once())->method('warning');
+
+        $this->assertNull($this->subject->callRecall('key'));
+    }
+
+    public function testRecallIsNullWhenARefreshIsForced(): void
+    {
+        $cache = $this->createMock(CacheInterface::class);
+        $cache->expects($this->never())->method('get');
+        $this->sdkProvider->method('getCache')->willReturn($cache);
+        $this->subject->setForceRefresh();
+
+        $this->assertNull($this->subject->callRecall('key'));
+    }
+
+    public function testStoreLogsAWarningWhenSetThrows(): void
+    {
+        $cache = $this->createMock(CacheInterface::class);
+        $cache->method('set')->willThrowException(new \RuntimeException('Connection refused'));
+        $this->sdkProvider->method('getCache')->willReturn($cache);
+        $this->logger->expects($this->once())->method('warning');
+
+        $this->subject->callStore('key', 'value');
+    }
+
+    public function testStoreUsesTheConfiguredTtlOverTheDefault(): void
+    {
+        $cache = $this->createMock(CacheInterface::class);
+        $cache->expects($this->once())->method('set')->with('key', 'value', 10)->willReturn(true);
+        $this->sdkProvider->method('getCache')->willReturn($cache);
+        $this->subject->setCacheTtl(10);
+
+        $this->subject->callStore('key', 'value');
     }
 }

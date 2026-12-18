@@ -60,7 +60,7 @@ See [9_payment_method_per_type.php](../examples/2-Checkout-Flow/9_payment_method
 
 ## Synchronizing Payment Methods
 
-Use `getPaymentMethods()` when you need the space's configured methods on demand (e.g. an admin settings screen). Use `synchronize(int $spaceId, array $locales = []): void` instead when you want to keep a local mirror of them — for example, in a cron job or an admin-triggered sync — so the rest of your plugin can query its own database instead of calling the API on every request.
+Use `getPaymentMethods()` when you need the space's configured methods on demand (e.g. an admin settings screen). Use `synchronize(int $spaceId, array $locales = []): void` instead when you want to keep a local mirror of them — for example, in a cron job, an admin-triggered sync or [whenever a payment method changes](../4-Background-Tasks/Webhook-Processor.md#changes-without-a-new-state-setnotifyeverychange) — so the rest of your plugin can query its own database instead of calling the API on every request.
 
 Neither method is eligibility-aware; for what to actually offer a customer during checkout, see [`TransactionService::getAvailablePaymentMethods()`](Checkout.md#available-payment-methods).
 

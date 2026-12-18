@@ -61,7 +61,8 @@ class DeliveryIndicationGatewayTest extends TestCase
                 null,
                 1,
                 null,
-                null,
+                // The newest indication belongs to the latest capture.
+                'id:DESC',
                 'transaction.id:' . self::TRANSACTION_ID,
             )
             ->willReturn($this->makeSearchResponse([$this->makeSdkIndication()]));

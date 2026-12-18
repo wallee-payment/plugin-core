@@ -11,6 +11,8 @@ namespace MyPlugin\ExamplePartialCaptureImplementation;
  * - Wrapping it in a CaptureRequest.
  * - Passing it as the optional third argument to
  *   TransactionCompletionService::capture().
+ * - Sending the same request again, as after a timeout, and getting the
+ *   original capture back instead of a second one.
  *
  * Omitting the CaptureRequest captures the full remaining authorized amount;
  * passing one captures only the line items it lists — e.g. when a shipment
@@ -27,15 +29,14 @@ namespace MyPlugin\ExamplePartialCaptureImplementation;
  * transaction first. Run 4_modify_cart.php for a multi-unit cart.)
  */
 
-use Wallee\PluginCore\GlobalData\Currency\CurrencyRoundingService;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\TransactionCompletionGateway;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\TransactionGateway;
 use Wallee\PluginCore\Transaction\Completion\CaptureRequest;
-use Wallee\PluginCore\Transaction\Completion\Exception\CompletionException;
 use Wallee\PluginCore\Transaction\Completion\TransactionCompletionService;
+use Wallee\PluginCore\Transaction\Exception\TransactionException;
 use Wallee\PluginCore\Transaction\TransactionService;
 
 // 📖 Concept documentation: See docs/3-Post-Payment/Completion.md
@@ -64,6 +65,7 @@ echo "Partially capturing Transaction ID: $transactionId\n";
 $transactionService = new TransactionService(
     new TransactionGateway($sdkProvider, $logger, $settings),
     new LineItemConsistencyService($settings, $logger),
+    $settings,
     $logger,
 );
 $completionService = new TransactionCompletionService(
@@ -88,9 +90,9 @@ try {
 echo "Transaction state: {$transaction->state->value}\n";
 
 // Ask the service whether a completion is possible rather than comparing states
-// here: a capture moves the transaction out of AUTHORIZED, so re-running this
-// script against an already-captured transaction is rejected by the API. This
-// turns that into a clear message instead of an unhandled API error.
+// here: with most payment methods, the first capture moves the transaction out
+// of AUTHORIZED, so re-running this script against an already-captured
+// transaction fails. This turns that into a clear message.
 if (!$completionService->canComplete($transaction)) {
     exit(
         "Cannot capture: the transaction is {$transaction->state->value}, not AUTHORIZED.\n"
@@ -104,7 +106,7 @@ if ($transaction->lineItems === []) {
     exit("Transaction $transactionId has no line items to capture.\n");
 }
 
-$currency = $transaction->currency ?? 'EUR';
+$currency = $transaction->requireCurrency();
 
 // NOTE: these are the *authorized* line items. Unlike refunds — where
 // RefundService::getRefundableLineItems() nets off what was already refunded —
@@ -172,7 +174,7 @@ if ($explicitAmount !== null) {
     $how = 'one unit of several';
 } else {
     $capturedQuantity = $targetItem->quantity;
-    $capturedAmount = CurrencyRoundingService::round($targetItem->amountIncludingTax / 2, $currency);
+    $capturedAmount = $currency->round($targetItem->amountIncludingTax / 2);
     $how = 'half the value of a single unit';
 }
 
@@ -194,8 +196,10 @@ $lineItems = new LineItemCollection($item);
 // ==================================================================================
 // STEP 5: Wrap the collection in a CaptureRequest.
 // ==================================================================================
-// isFinal = false signals that further captures may follow for the rest of the
-// order; set it to true (the default) once no more captures will be issued.
+// isFinal = false asks to keep the rest of the order capturable. Most payment
+// methods allow only one capture, so there this capture is final anyway and the
+// rest can no longer be captured. Set it to true (the default) once no more
+// captures will be issued.
 // Left false here because this script always captures less than the whole cart.
 //
 // externalId is the API's idempotency key and is REQUIRED for a partial
@@ -225,8 +229,9 @@ try {
         echo "Failure Reason: " . $completion->failureReason->localize('en-US') . "\n";
     }
     echo "---------------------------------------------------\n";
-    echo "Run fetch_invoice.php {$transactionId} to see the invoice this produced.\n";
-} catch (CompletionException $e) {
+} catch (TransactionException $e) {
+    // Also thrown when the transaction has already been captured: nothing was
+    // captured for this request.
     echo "---------------------------------------------------\n";
     echo "PARTIAL CAPTURE FAILED\n";
     echo "---------------------------------------------------\n";
@@ -234,3 +239,22 @@ try {
     echo "---------------------------------------------------\n";
     exit(1);
 }
+
+// ==================================================================================
+// STEP 7: Retry the same capture, as a shop does when the first answer timed out.
+// ==================================================================================
+// The same request, with the same externalId, returns the original capture
+// instead of taking the money again — also when the transaction is no longer
+// authorized after the first capture.
+try {
+    $retried = $completionService->capture($spaceId, $transactionId, $request);
+} catch (TransactionException $e) {
+    exit("Retry failed: " . $e->getMessage() . "\n");
+}
+
+echo "Retry Completion ID: " . $retried->id . "\n";
+echo $retried->id === $completion->id
+    ? "Same capture returned: nothing was captured twice.\n"
+    : "Unexpected: the retry created a different capture.\n";
+echo "---------------------------------------------------\n";
+echo "Run fetch_invoice.php {$transactionId} to see the invoice this produced.\n";

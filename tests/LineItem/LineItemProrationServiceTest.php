@@ -6,6 +6,7 @@ namespace Wallee\PluginCore\Tests\LineItem;
 
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemProrationService;
 use Wallee\PluginCore\Log\LoggerInterface;
@@ -36,14 +37,14 @@ class LineItemProrationServiceTest extends TestCase
 
     public function testReturnsEmptyArrayForEmptyInput(): void
     {
-        $this->assertSame([], $this->service->scaleItems([], 100.00, 'EUR'));
+        $this->assertSame([], $this->service->scaleItems([], 100.00, new CurrencyCode('EUR')));
     }
 
     public function testReturnsItemsUnchangedWhenCurrentTotalIsZero(): void
     {
         $item = $this->makeItem('a', 0.0);
 
-        $result = $this->service->scaleItems([$item], 50.00, 'EUR');
+        $result = $this->service->scaleItems([$item], 50.00, new CurrencyCode('EUR'));
 
         $this->assertSame([$item], $result);
     }
@@ -52,7 +53,7 @@ class LineItemProrationServiceTest extends TestCase
     {
         $item = $this->makeItem('a', 100.00, quantity: 4);
 
-        $result = $this->service->scaleItems([$item], 50.00, 'EUR');
+        $result = $this->service->scaleItems([$item], 50.00, new CurrencyCode('EUR'));
 
         $this->assertCount(1, $result);
         $this->assertSame(50.00, $result[0]->amountIncludingTax);
@@ -63,7 +64,7 @@ class LineItemProrationServiceTest extends TestCase
     {
         $item = $this->makeItem('a', 50.00, quantity: 2);
 
-        $result = $this->service->scaleItems([$item], 100.00, 'EUR');
+        $result = $this->service->scaleItems([$item], 100.00, new CurrencyCode('EUR'));
 
         $this->assertSame(100.00, $result[0]->amountIncludingTax);
         $this->assertSame(50.0, $result[0]->unitPriceIncludingTax);
@@ -82,7 +83,7 @@ class LineItemProrationServiceTest extends TestCase
             $this->makeItem('c', 10.00),
         ];
 
-        $result = $this->service->scaleItems($items, 10.00, 'EUR');
+        $result = $this->service->scaleItems($items, 10.00, new CurrencyCode('EUR'));
 
         $this->assertCount(3, $result);
 
@@ -111,7 +112,7 @@ class LineItemProrationServiceTest extends TestCase
             $this->makeItem('c', 1000.0),
         ];
 
-        $result = $this->service->scaleItems($items, 1000.0, 'JPY');
+        $result = $this->service->scaleItems($items, 1000.0, new CurrencyCode('JPY'));
 
         $sum = $result[0]->amountIncludingTax + $result[1]->amountIncludingTax + $result[2]->amountIncludingTax;
         $this->assertSame(1000.0, $sum);
@@ -125,7 +126,7 @@ class LineItemProrationServiceTest extends TestCase
     {
         $item = $this->makeItem('a', 100.00, quantity: 4);
 
-        $this->service->scaleItems([$item], 50.00, 'EUR');
+        $this->service->scaleItems([$item], 50.00, new CurrencyCode('EUR'));
 
         $this->assertSame(100.00, $item->amountIncludingTax);
         $this->assertSame(25.0, $item->unitPriceIncludingTax);
@@ -140,7 +141,7 @@ class LineItemProrationServiceTest extends TestCase
             $this->makeItem('b', 20.00),
         ];
 
-        $result = $this->service->scaleItems($items, 50.00, 'EUR');
+        $result = $this->service->scaleItems($items, 50.00, new CurrencyCode('EUR'));
 
         $this->assertSame(40.00, $result[0]->amountIncludingTax);
         $this->assertSame(10.00, $result[1]->amountIncludingTax);
@@ -156,7 +157,7 @@ class LineItemProrationServiceTest extends TestCase
             $this->makeItem('c', -0.3),
         ];
 
-        $result = $this->service->scaleItems($items, 10.00, 'EUR');
+        $result = $this->service->scaleItems($items, 10.00, new CurrencyCode('EUR'));
 
         $this->assertSame($items, $result);
     }

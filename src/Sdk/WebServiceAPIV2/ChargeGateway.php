@@ -82,6 +82,7 @@ class ChargeGateway implements ChargeGatewayInterface
             $response = $this->transactionsService->postPaymentTransactionsIdChargeFlowApply(
                 $transactionId,
                 $spaceId,
+                self::TRANSACTION_EXPAND,
             );
         } catch (\Throwable $e) {
             $this->logger->error(

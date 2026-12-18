@@ -4,11 +4,14 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Sdk\WebServiceAPIV2;
 
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
 use Wallee\PluginCore\Log\LogContext;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Refund\Exception\RefundException;
+use Wallee\PluginCore\Refund\LineItem\LineItemReductionCollection;
 use Wallee\PluginCore\Refund\Refund;
 use Wallee\PluginCore\Refund\RefundCollection;
 use Wallee\PluginCore\Refund\RefundContext;
@@ -30,6 +33,7 @@ use Wallee\Sdk\Service\RefundsService as SdkRefundService;
 #[LogContext(domain: 'refund')]
 class RefundGateway implements RefundGatewayInterface
 {
+    use RequestHeaderAwareTrait;
     use DomainLoggerTrait;
     use DateTimeMapperTrait;
     use FailureReasonMapperTrait;
@@ -42,14 +46,11 @@ class RefundGateway implements RefundGatewayInterface
      */
     private const EXPAND = ['labels', 'lineItems', 'reducedLineItems', 'transaction'];
 
-    private SdkRefundService $sdkRefundService;
-
     public function __construct(
-        private readonly SdkProvider $sdkProvider,
+        private SdkProvider $sdkProvider,
         LoggerInterface $logger,
     ) {
         $this->initializeLogger($logger);
-        $this->sdkRefundService = $this->sdkProvider->getService(SdkRefundService::class);
     }
 
     public function findByTransaction(int $spaceId, int $transactionId): RefundCollection
@@ -65,7 +66,7 @@ class RefundGateway implements RefundGatewayInterface
 
             $sdkRefunds = $this->paginateSearch(
                 function (int $offset) use ($spaceId, $query): object {
-                    return $this->sdkRefundService->getPaymentRefundsSearch(
+                    return $this->sdkProvider->getService(SdkRefundService::class)->getPaymentRefundsSearch(
                         $spaceId,
                         self::EXPAND,
                         SdkProvider::MAX_PAGE_SIZE,
@@ -101,7 +102,7 @@ class RefundGateway implements RefundGatewayInterface
         }
     }
 
-    public function refund(int $spaceId, RefundContext $context): Refund
+    public function refund(int $spaceId, RefundContext $context, LineItemReductionCollection $reductions): Refund
     {
         $this->logger->debug("Preparing refund.", [
             'transactionId' => $context->transactionId,
@@ -117,11 +118,8 @@ class RefundGateway implements RefundGatewayInterface
                 $sdkRefundCreate->setAmount($context->amount);
             }
             $sdkRefundCreate->setMerchantReference($context->merchantReference);
-            // Use the caller-supplied idempotency key when given, so a retried
-            // refund (e.g. after a timeout) is recognised by the API as the
-            // same refund instead of creating a duplicate. Fall back to a
-            // generated ID only when the caller didn't provide one.
-            $sdkRefundCreate->setExternalId($context->externalId ?? uniqid((string)$context->transactionId . '-', true));
+            // The API answers a repeated external ID with the original refund.
+            $sdkRefundCreate->setExternalId($context->externalId);
             $sdkRefundCreate->setType(match ($context->type->value) {
                 'MERCHANT_INITIATED_ONLINE' => SdkRefundType::MERCHANT_INITIATED_ONLINE,
                 'MERCHANT_INITIATED_OFFLINE' => SdkRefundType::MERCHANT_INITIATED_OFFLINE,
@@ -130,23 +128,19 @@ class RefundGateway implements RefundGatewayInterface
                 default => SdkRefundType::MERCHANT_INITIATED_ONLINE,
             });
 
-            if (!$context->lineItems->isEmpty()) {
+            if (!$reductions->isEmpty()) {
                 $sdkReductions = [];
-                foreach ($context->lineItems as $item) {
-                    $uniqueId = $item->uniqueId;
-                    $qty = $item->returnedQuantity;
-                    $amt = $item->unitPriceReduction;
-
+                foreach ($reductions as $reduction) {
                     $this->logger->debug("Adding refund line item reduction.", [
-                        'uniqueId' => $uniqueId,
-                        'quantity' => $qty,
-                        'amount' => $amt,
+                        'uniqueId' => $reduction->uniqueId,
+                        'quantity' => $reduction->quantity,
+                        'unitPrice' => $reduction->unitPrice,
                     ]);
 
                     $sdkReduction = new SdkLineItemReductionCreate();
-                    $sdkReduction->setLineItemUniqueId($uniqueId);
-                    $sdkReduction->setQuantityReduction($qty);
-                    $sdkReduction->setUnitPriceReduction($amt);
+                    $sdkReduction->setLineItemUniqueId($reduction->uniqueId);
+                    $sdkReduction->setQuantityReduction($reduction->quantity);
+                    $sdkReduction->setUnitPriceReduction($reduction->unitPrice);
                     $sdkReductions[] = $sdkReduction;
                 }
                 $sdkRefundCreate->setReductions($sdkReductions);
@@ -157,7 +151,7 @@ class RefundGateway implements RefundGatewayInterface
                 'reductions_count' => count($sdkRefundCreate->getReductions() ?? []),
             ]);
 
-            $sdkRefund = $this->sdkRefundService->postPaymentRefunds($spaceId, $sdkRefundCreate, self::EXPAND);
+            $sdkRefund = $this->sdkProvider->getService(SdkRefundService::class)->postPaymentRefunds($spaceId, $sdkRefundCreate, self::EXPAND);
 
             $this->logger->debug("Refund created successfully.", [
                 'refundId' => $sdkRefund->getId(),
@@ -194,7 +188,7 @@ class RefundGateway implements RefundGatewayInterface
         ]);
 
         try {
-            $sdkRefund = $this->sdkRefundService->getPaymentRefundsId(
+            $sdkRefund = $this->sdkProvider->getService(SdkRefundService::class)->getPaymentRefundsId(
                 $refundId,
                 $spaceId,
                 self::EXPAND,
@@ -229,7 +223,8 @@ class RefundGateway implements RefundGatewayInterface
         $refund->externalId = $sdkRefund->getExternalId();
         // A refund is always in the currency of its transaction; the API reports it only
         // when the transaction is expanded.
-        $refund->currency = $sdkRefund->getTransaction()?->getCurrency();
+        $currency = $sdkRefund->getTransaction()?->getCurrency();
+        $refund->currency = $currency !== null ? new CurrencyCode($currency) : null;
 
         // Unknown: PENDING, so the refund is not reported as successful.
         $refund->state = $this->mapApiState(

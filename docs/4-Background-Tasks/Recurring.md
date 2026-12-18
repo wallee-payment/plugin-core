@@ -13,7 +13,10 @@ The original transaction **must** be created with `tokenizationMode = FORCE_CREA
 The recurring payment process creates a new transaction linked to the existing token, then charges it using `processWithToken`. This leverages the stored payment credentials from the token.
 
 **3. The Recurring Service**
-`RecurringTransactionService::processRecurringPayment()` runs the whole recurring charge in one call: you pass the space ID and the original transaction ID, and get the new transaction back (see Step 2 below).
+`RecurringTransactionService::processRecurringPayment()` runs the whole recurring charge in one call: you pass the space ID and the original transaction ID, and get the new transaction back (see Step 2 below). The new transaction copies the original's line items, addresses, customer and language, so the customer's emails and documents are in the same language as the first payment. When the original has no language, `en-US` is used.
+
+**4. Token and Billing Address Requirements**
+For a recurring payment to succeed, a valid payment token, a billing address and a currency must be present on the original transaction. Following the Fail Fast approach, the service throws a domain exception with both a technical message and a localized reason: a `MissingTokenException` (in `Wallee\PluginCore\Token\Exception`) when the token is missing, and a `TransactionException` (in `Wallee\PluginCore\Transaction\Exception`) when the billing address or the currency is missing.
 
 > [!IMPORTANT]
 > Recurring payments will **fail** if the original transaction was not created with tokenization enabled. The error message will indicate that no token exists.

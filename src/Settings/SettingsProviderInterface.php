@@ -4,26 +4,34 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Settings;
 
-use Wallee\PluginCore\LineItem\RoundingStrategy;
-
 /**
  * Interface for providing configuration settings needed by plugin-core.
  * This must be implemented by the client plugin.
  */
 interface SettingsProviderInterface
 {
-    public function getSpaceId(): ?int;
-    public function getUserId(): ?int;
+    /**
+     * The API secret of the application user that PluginCore authenticates with.
+     * Required: Settings::getApiKey() throws when it is empty.
+     */
     public function getApiKey(): ?string;
 
     /**
-     * Gets the configured log level (e.g., 'INFO' or 'DEBUG').
+     * The API base URL, such as a staging address.
+     * Return null to use the Wallee production URL.
      */
-    public function getLogLevel(): ?string;
+    public function getBaseUrl(): ?string;
 
     /**
-     * Should PluginCore automatically add a small adjustment line item
-     * if the totals don't match? (Default: true)
+     * How the payment form is shown to the customer: on the payment page, in an
+     * iframe or in a lightbox.
+     */
+    public function getIntegrationMode(): IntegrationMode;
+
+    /**
+     * Should PluginCore balance a small gap between the line items and the expected
+     * total with an adjustment line item?
+     * Return null for the default of true.
      */
     public function getLineItemConsistencyEnabled(): ?bool;
 
@@ -36,17 +44,28 @@ interface SettingsProviderInterface
     public function getLineItemConsistencyMaxMinorUnits(): ?int;
 
     /**
-     * The rounding strategy code (e.g., 'BY_LINE_ITEM' or 'BY_TOTAL').
+     * The level PluginCore logs at: 'DEBUG' (or Monolog's '100') for debug messages,
+     * anything else for 'INFO'.
+     * Return null for the default of 'INFO'.
      */
-    public function getLineItemRoundingStrategy(): ?RoundingStrategy;
-
-    public function getIntegrationMode(): IntegrationMode;
+    public function getLogLevel(): ?string;
 
     /**
-     * Returns the API Base URL.
-     * Implementations should return null to use the default Wallee production URL.
-     *
-     * @return string|null
+     * Should transactions carry each address's country and no other personal data
+     * until the order is placed?
+     * Return null for the default of false.
      */
-    public function getBaseUrl(): ?string;
+    public function getPrivacyModeEnabled(): ?bool;
+
+    /**
+     * The ID of the space that transactions are created in.
+     * Required: Settings::getSpaceId() throws when it is empty.
+     */
+    public function getSpaceId(): ?int;
+
+    /**
+     * The ID of the application user that PluginCore authenticates with.
+     * Required: Settings::getUserId() throws when it is empty.
+     */
+    public function getUserId(): ?int;
 }

@@ -6,148 +6,307 @@ namespace Wallee\PluginCore\Tests\Refund;
 
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\LineItem\LineItem;
+use Wallee\PluginCore\LineItem\LineItemCollection;
+use Wallee\PluginCore\Refund\Exception\InvalidRefundException;
+use Wallee\PluginCore\Refund\LineItem\LineItemReduction;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItem;
+use Wallee\PluginCore\Refund\LineItem\RefundLineItemCollection;
 use Wallee\PluginCore\Refund\RefundCalculator;
+use Wallee\PluginCore\Tax\Tax;
 
 class RefundCalculatorTest extends TestCase
 {
     /**
+     * @param LineItem[] $lineItems
+     * @return array{float, list<array{string, float, float}>} The amount and the reductions.
+     */
+    private function calculate(array $lineItems, RefundLineItem ...$refundItems): array
+    {
+        return $this->calculateIn('CHF', $lineItems, ...$refundItems);
+    }
+
+    /**
+     * @param LineItem[] $lineItems
+     * @return array{float, list<array{string, float, float}>} The amount and the reductions.
+     */
+    private function calculateIn(string $currency, array $lineItems, RefundLineItem ...$refundItems): array
+    {
+        $calculator = new RefundCalculator(new LineItemCollection(...$lineItems), new CurrencyCode($currency), 123);
+        $reductions = $calculator->calculateReductions(new RefundLineItemCollection(...$refundItems));
+
+        return [
+            $calculator->calculateAmount($reductions),
+            array_map(
+                static fn (LineItemReduction $reduction): array => [$reduction->uniqueId, $reduction->quantity, $reduction->unitPrice],
+                $reductions->all(),
+            ),
+        ];
+    }
+
+    private static function discount(string $uniqueId, float $amount, ?float $taxRate = null): LineItem
+    {
+        return self::line($uniqueId, 1, $amount, $taxRate, LineItem::TYPE_DISCOUNT);
+    }
+
+    private static function line(
+        string $uniqueId,
+        float $quantity,
+        float $amount,
+        ?float $taxRate = null,
+        string $type = LineItem::TYPE_PRODUCT,
+    ): LineItem {
+        $item = new LineItem();
+        $item->uniqueId = $uniqueId;
+        $item->type = $type;
+        $item->quantity = $quantity;
+        $item->amountIncludingTax = $amount;
+        if ($taxRate !== null) {
+            // Shops may name the same tax differently on a discount.
+            $item->addTax(new Tax($type === LineItem::TYPE_DISCOUNT ? 'Discount tax' : 'VAT', $taxRate));
+        }
+
+        return $item;
+    }
+
+    /**
      * Values confirmed against the API in the sandbox.
      *
-     * @return array<string, array{0: float, 1: float, 2: float, 3: float, 4: string, 5: float}>
+     * @return array<string, array{string, float, float, float, float|null, float, list<array{string, float, float}>}>
      */
-    public static function apiValuations(): array
+    public static function lineProvider(): array
     {
-        // quantity, line total, returned quantity, unit price reduction, currency, expected
+        // currency, quantity, line total, returned quantity, amount, expected amount, expected reductions
         return [
-            '3 / 10.00, return 2' => [3, 10.00, 2, 0.0, 'EUR', 6.67],
-            '3 / 10.00, return 1' => [3, 10.00, 1, 0.0, 'EUR', 3.33],
-            '2 / 6.67, return 1 (second of three)' => [2, 6.67, 1, 0.0, 'EUR', 3.34],
-            '1 / 3.33, return 1 (third of three)' => [1, 3.33, 1, 0.0, 'EUR', 3.33],
-            '2 / 100.00, unit price -10.00, none returned' => [2, 100.00, 0, 10.00, 'EUR', 20.00],
-            '2 / 100.00, return 1, unit price -10.00' => [2, 100.00, 1, 10.00, 'EUR', 60.00],
-            'JPY 3 / 1000, return 1' => [3, 1000, 1, 0.0, 'JPY', 333.0],
+            '2 of 3 units for 10.00' => ['CHF', 3, 10.00, 2, null, 6.67, [['a', 2.0, 0.0]]],
+            '1 of 3 units for 10.00' => ['CHF', 3, 10.00, 1, null, 3.33, [['a', 1.0, 0.0]]],
+            'no decimals' => ['JPY', 3, 1000, 1, null, 333.0, [['a', 1.0, 0.0]]],
+            'the amount is the price of the unit' => ['CHF', 2, 20.00, 1, 10.00, 10.00, [['a', 1.0, 0.0]]],
+            'more than the unit: the rest comes off the unit kept' => ['CHF', 2, 20.00, 1, 12.00, 12.00, [['a', 1.0, 2.0]]],
+            'less than the unit: the units cannot be recorded' => ['CHF', 2, 20.00, 1, 8.00, 8.00, [['a', 0.0, 4.0]]],
+            'an amount without units' => ['CHF', 2, 20.00, 0, 5.00, 5.00, [['a', 0.0, 2.5]]],
+            'an amount that does not divide evenly' => ['CHF', 3, 30.00, 0, 10.00, 10.00, [['a', 0.0, 3.33333333]]],
+            'the whole line by amount' => ['CHF', 3, 10.00, 0, 10.00, 10.00, [['a', 0.0, 3.33333333]]],
+            'a unit and all the rest: never above the unit price' => ['CHF', 3, 10.00, 1, 10.00, 10.00, [['a', 1.0, 3.33333333]]],
+            'the amount is rounded to the currency' => ['CHF', 1, 10.00, 0, 3.333, 3.33, [['a', 0.0, 3.33]]],
+            'units returned without any money back' => ['CHF', 2, 20.00, 1, 0.0, 0.0, []],
+            'neither units nor an amount' => ['CHF', 2, 20.00, 0, null, 0.0, []],
+            'a free item' => ['CHF', 1, 0.0, 1, null, 0.0, [['a', 1.0, 0.0]]],
         ];
     }
 
     /**
-     * The line as it stands now: quantity and total, with the unit price the API would report.
+     * @return array<string, array{float, list<array{string, float, float}>}>
      */
-    private function makeLine(float $quantity, float $amountIncludingTax): LineItem
+    public static function roundingDifferenceProvider(): array
     {
-        $item = new LineItem();
-        $item->uniqueId = 'sku-123';
-        $item->quantity = $quantity;
-        $item->amountIncludingTax = $amountIncludingTax;
-        $item->unitPriceIncludingTax = $quantity > 0 ? round($amountIncludingTax / $quantity, 2) : 0.0;
-
-        return $item;
-    }
-    private function makeLineItem(float $quantity, float $unitPriceIncludingTax): LineItem
-    {
-        $item = new LineItem();
-        $item->uniqueId = 'sku-123';
-        $item->quantity = $quantity;
-        $item->unitPriceIncludingTax = $unitPriceIncludingTax;
-        $item->amountIncludingTax = $quantity * $unitPriceIncludingTax;
-
-        return $item;
+        return [
+            'one cent less' => [35.99, [['a', 1.0, 0.0], ['coupon', 0.0, -4.01]]],
+            'one cent more' => [36.01, [['a', 1.0, 0.0], ['coupon', 0.0, -3.99]]],
+            'two cents are not rounding' => [35.98, [['a', 0.0, 17.99]]],
+        ];
     }
 
-    #[DataProvider('apiValuations')]
-    public function testAReturnedUnitIsWorthItsShareOfTheLineTotal(
+    public function testACreditNoteAmountAfterTheDiscountKeepsTheUnits(): void
+    {
+        // The shop's credit note gives back 18.00 for a 20.00 unit: 2.00 is its share of the coupon.
+        $lines = [self::line('a', 2, 40.00), self::line('b', 1, 60.00), self::discount('coupon', -10.00)];
+
+        $this->assertSame(
+            [18.00, [['a', 1.0, 0.0], ['coupon', 0.0, -2.0]]],
+            $this->calculate($lines, new RefundLineItem('a', 1, 18.00)),
+        );
+    }
+
+    public function testADiscountAbsorbsNoMoreThanIsLeftOfIt(): void
+    {
+        $lines = [self::line('a', 1, 10.00), self::discount('coupon', -3.33)];
+
+        $this->assertSame([6.66, [['a', 0.0, 6.66]]], $this->calculate($lines, new RefundLineItem('a', 1, 6.66)));
+    }
+
+    public function testADiscountAlreadyRefundedIsIgnored(): void
+    {
+        $lines = [self::line('a', 1, 10.00), self::line('coupon', 0, 0.0, null, LineItem::TYPE_DISCOUNT)];
+
+        $this->assertSame([10.00, [['a', 1.0, 0.0]]], $this->calculate($lines, new RefundLineItem('a', 1)));
+    }
+
+    public function testADiscountBelongsToTheProductsWithTheSameTaxRate(): void
+    {
+        $lines = [
+            self::line('shirt', 1, 40.00, 8.1),
+            self::line('book', 1, 20.00, 2.6),
+            self::discount('coupon-8.1', -4.00, 8.1),
+            self::discount('coupon-2.6', -2.00, 2.6),
+        ];
+
+        $this->assertSame(
+            [18.00, [['book', 1.0, 0.0], ['coupon-2.6', 1.0, 0.0]]],
+            $this->calculate($lines, new RefundLineItem('book', 1)),
+        );
+    }
+
+    public function testADiscountLineNamedByTheShopIsRefundedAsTheShopSays(): void
+    {
+        $lines = [self::line('a', 2, 40.00), self::line('b', 1, 60.00), self::discount('coupon', -10.00)];
+
+        $this->assertSame(
+            [15.00, [['a', 1.0, 0.0], ['coupon', 0.0, -5.0]]],
+            $this->calculate($lines, new RefundLineItem('a', 1), new RefundLineItem('coupon', amount: -5.00)),
+        );
+        $this->assertSame(
+            [20.00, [['a', 1.0, 0.0]]],
+            $this->calculate($lines, new RefundLineItem('a', 1), new RefundLineItem('coupon')),
+        );
+    }
+
+    public function testADiscountNeverTakesMoreThanTheUnitsAreWorth(): void
+    {
+        // A voucher that also paid for part of the shipping.
+        $lines = [
+            self::line('a', 1, 40.00),
+            self::line('shipping', 1, 10.00, null, LineItem::TYPE_SHIPPING),
+            self::discount('voucher', -45.00),
+        ];
+
+        $this->assertSame(
+            [0.0, [['a', 1.0, 0.0], ['voucher', 0.0, -40.0]]],
+            $this->calculate($lines, new RefundLineItem('a', 1)),
+        );
+    }
+
+    public function testADiscountWithoutAMatchingTaxRateBelongsToEveryProduct(): void
+    {
+        $lines = [self::line('shirt', 1, 40.00, 8.1), self::line('book', 1, 20.00, 2.6), self::discount('coupon', -6.00)];
+
+        $this->assertSame(
+            [18.00, [['book', 1.0, 0.0], ['coupon', 0.0, -2.0]]],
+            $this->calculate($lines, new RefundLineItem('book', 1)),
+        );
+    }
+
+    public function testALineItemNamedTwiceIsRejected(): void
+    {
+        $this->expectException(InvalidRefundException::class);
+        $this->expectExceptionMessage('A refund for transaction 123 names the same line item twice.');
+
+        $this->calculate([self::line('a', 2, 20.00)], new RefundLineItem('a', 1), new RefundLineItem('a', amount: 5.00));
+    }
+
+    public function testAReturnedUnitTakesItsShareOfTheDiscount(): void
+    {
+        $lines = [self::line('a', 2, 40.00), self::line('b', 1, 60.00), self::discount('coupon', -10.00)];
+
+        $this->assertSame(
+            [18.00, [['a', 1.0, 0.0], ['coupon', 0.0, -2.0]]],
+            $this->calculate($lines, new RefundLineItem('a', 1)),
+        );
+    }
+
+    public function testEachDiscountLineAbsorbsOneCent(): void
+    {
+        $lines = [self::line('a', 2, 80.00), self::discount('coupon', -8.00), self::discount('voucher', -4.00)];
+
+        $this->assertSame(
+            [33.98, [['a', 1.0, 0.0], ['coupon', 0.0, -4.01], ['voucher', 0.0, -2.01]]],
+            $this->calculate($lines, new RefundLineItem('a', 1, 33.98)),
+        );
+    }
+
+    /**
+     * @param list<array{string, float, float}> $reductions
+     */
+    #[DataProvider('lineProvider')]
+    public function testOneLine(
+        string $currency,
         float $quantity,
-        float $amount,
+        float $lineAmount,
         float $returnedQuantity,
-        float $unitPriceReduction,
-        string $currencyCode,
-        float $expected,
+        ?float $amount,
+        float $expectedAmount,
+        array $reductions,
     ): void {
-        $reduction = new RefundLineItem('sku-123', returnedQuantity: $returnedQuantity, unitPriceReduction: $unitPriceReduction);
-
-        $this->assertSame($expected, RefundCalculator::calculateReduction($this->makeLine($quantity, $amount), $reduction, $currencyCode));
+        $this->assertSame(
+            [$expectedAmount, $reductions],
+            $this->calculateIn($currency, [self::line('a', $quantity, $lineAmount)], new RefundLineItem('a', $returnedQuantity, $amount)),
+        );
     }
 
-    public function testCombinedReturnAndPriceReduction(): void
+    public function testRefundingOneUnitAtATimeAddsUpToWhatWasPaid(): void
     {
-        // 1 of 3 units returned at 25.00, remaining 2 units get a 5.00 reduction each.
-        $originalItem = $this->makeLineItem(quantity: 3, unitPriceIncludingTax: 25.00);
-        $reduction = new RefundLineItem('sku-123', returnedQuantity: 1, unitPriceReduction: 5.00);
-
-        $total = RefundCalculator::calculateReduction($originalItem, $reduction, 'EUR');
-
-        $this->assertSame(35.00, $total); // (1 * 25.00) + (2 * 5.00)
-    }
-
-    public function testFullyReturnedItemUsesOnlyTheUnitPrice(): void
-    {
-        $originalItem = $this->makeLineItem(quantity: 2, unitPriceIncludingTax: 150.00);
-        $reduction = new RefundLineItem('sku-123', returnedQuantity: 2, unitPriceReduction: 0.0);
-
-        $total = RefundCalculator::calculateReduction($originalItem, $reduction, 'EUR');
-
-        $this->assertSame(300.00, $total);
-    }
-
-    public function testPartialReturnWithNoAdditionalReduction(): void
-    {
-        // 1 of 2 units returned at full price, remaining unit untouched.
-        $originalItem = $this->makeLineItem(quantity: 2, unitPriceIncludingTax: 150.00);
-        $reduction = new RefundLineItem('sku-123', returnedQuantity: 1, unitPriceReduction: 0.0);
-
-        $total = RefundCalculator::calculateReduction($originalItem, $reduction, 'EUR');
-
-        $this->assertSame(150.00, $total);
-    }
-
-    public function testPriceReductionWithNoUnitsReturned(): void
-    {
-        // 2 units, no stock returned, but a 10.00 per-unit price reduction on
-        // the 2 remaining units => 20.00 total, matching docs/3-Post-Payment/Refund.md.
-        $originalItem = $this->makeLineItem(quantity: 2, unitPriceIncludingTax: 150.00);
-        $reduction = new RefundLineItem('sku-123', returnedQuantity: 0, unitPriceReduction: 10.00);
-
-        $total = RefundCalculator::calculateReduction($originalItem, $reduction, 'EUR');
-
-        $this->assertSame(20.00, $total);
-    }
-
-    public function testRefundingOneUnitAtATimeAddsUpToTheLineTotal(): void
-    {
-        $remaining = [3.0, 10.00];
+        $unitsLeft = 3;
+        $productLeft = 10.00;
+        $discountLeft = -1.00;
         $refunded = [];
-        foreach ([1, 2, 3] as $ignored) {
-            $amount = RefundCalculator::calculateReduction(
-                $this->makeLine(...$remaining),
-                new RefundLineItem('sku-123', returnedQuantity: 1, unitPriceReduction: 0.0),
-                'EUR',
-            );
+        while ($unitsLeft > 0) {
+            $lines = [self::line('a', $unitsLeft, $productLeft), self::discount('coupon', $discountLeft)];
+            [$amount] = $this->calculate($lines, new RefundLineItem('a', 1));
             $refunded[] = $amount;
-            // The API re-prices the remaining line after each refund.
-            $remaining = [$remaining[0] - 1, round($remaining[1] - $amount, 2)];
+
+            // The API prices the lines again after each refund.
+            $unit = round($productLeft / $unitsLeft, 2);
+            $productLeft = round($productLeft - $unit, 2);
+            $discountLeft = round($discountLeft + $unit - $amount, 2);
+            $unitsLeft--;
         }
 
-        $this->assertSame([3.33, 3.34, 3.33], $refunded);
-        $this->assertSame(10.00, round(array_sum($refunded), 2));
+        $this->assertSame(9.00, round(array_sum($refunded), 2));
+        $this->assertEquals([0.0, 0.0], [$productLeft, $discountLeft]);
     }
 
-    public function testWithoutQuantityOnlyTheUnitPriceReductionCounts(): void
+    public function testShippingTakesNoShareOfTheDiscount(): void
     {
-        // A line with quantity 0 has no share to return: the line total is ignored (no division
-        // by zero) and only the unit price term applies, which is 0 with no units kept.
-        $line = $this->makeLine(0, 10.00);
+        $lines = [
+            self::line('a', 1, 10.00),
+            self::line('shipping', 1, 5.00, null, LineItem::TYPE_SHIPPING),
+            self::discount('coupon', -1.00),
+        ];
 
-        $this->assertSame(0.0, RefundCalculator::calculateReduction($line, new RefundLineItem('sku-123', returnedQuantity: 0, unitPriceReduction: 5.00), 'EUR'));
+        $this->assertSame([5.00, [['shipping', 1.0, 0.0]]], $this->calculate($lines, new RefundLineItem('shipping', 1)));
     }
 
-    public function testZeroQuantityAndZeroReductionYieldsZero(): void
+    public function testTheCustomerGetsExactlyTheAmountWhateverTheDiscount(): void
     {
-        $originalItem = $this->makeLineItem(quantity: 1, unitPriceIncludingTax: 50.00);
-        $reduction = new RefundLineItem('sku-123', returnedQuantity: 0, unitPriceReduction: 0.0);
+        $lines = [self::line('a', 2, 40.00), self::line('b', 1, 60.00), self::discount('coupon', -10.00)];
 
-        $total = RefundCalculator::calculateReduction($originalItem, $reduction, 'EUR');
+        // The full price of the unit, an amount that is neither price, and money only.
+        $this->assertSame([20.00, [['a', 1.0, 0.0]]], $this->calculate($lines, new RefundLineItem('a', 1, 20.00)));
+        $this->assertSame([19.00, [['a', 0.0, 9.5]]], $this->calculate($lines, new RefundLineItem('a', 1, 19.00)));
+        $this->assertSame([5.00, [['a', 0.0, 2.5]]], $this->calculate($lines, new RefundLineItem('a', amount: 5.00)));
+    }
 
-        $this->assertSame(0.0, $total);
+    /**
+     * @param list<array{string, float, float}> $reductions
+     */
+    #[DataProvider('roundingDifferenceProvider')]
+    public function testTheDiscountAbsorbsARoundingDifference(float $amount, array $reductions): void
+    {
+        // PluginCore's price for a unit is 36.00: 40.00 less 4.00 of the coupon.
+        $lines = [self::line('a', 2, 80.00), self::discount('coupon', -8.00)];
+
+        $this->assertSame([$amount, $reductions], $this->calculate($lines, new RefundLineItem('a', 1, $amount)));
+    }
+
+    public function testTheRoundingUnitIsTheOneOfTheCurrency(): void
+    {
+        $lines = [self::line('a', 2, 8000), self::discount('coupon', -800)];
+
+        $this->assertSame(
+            [3599.0, [['a', 1.0, 0.0], ['coupon', 0.0, -401.0]]],
+            $this->calculateIn('JPY', $lines, new RefundLineItem('a', 1, 3599)),
+        );
+    }
+
+    public function testTheSharesOfAllProductsAddUpToTheDiscount(): void
+    {
+        $lines = [self::line('a', 1, 10.00), self::line('b', 1, 10.00), self::line('c', 1, 10.00), self::discount('coupon', -10.00)];
+
+        // 3.33 + 3.34 + 3.33: the whole discount line is taken off.
+        $this->assertSame(
+            [20.00, [['a', 1.0, 0.0], ['b', 1.0, 0.0], ['c', 1.0, 0.0], ['coupon', 1.0, 0.0]]],
+            $this->calculate($lines, new RefundLineItem('a', 1), new RefundLineItem('b', 1), new RefundLineItem('c', 1)),
+        );
     }
 }

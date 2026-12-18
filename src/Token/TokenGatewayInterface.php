@@ -32,13 +32,18 @@ use Wallee\PluginCore\Token\Exception\TokenException;
 interface TokenGatewayInterface
 {
     /**
-     * Creates a token for the given transaction.
+     * Creates a token for the given transaction, or returns the one created for it before.
+     *
+     * Works for a transaction paid without a tokenization mode too. Such a token is linked to
+     * the transaction but not set as its own token, so recurring payments do not use it: they
+     * need the original transaction to be created with a tokenization mode. The token holds
+     * payment credentials only once the transaction is authorized with a payment method that
+     * supports tokens.
      *
      * @param int $spaceId The ID of the space the transaction belongs to.
      * @param int $transactionId The ID of the transaction to create the token from.
      * @return Token The token.
-     * @throws MissingTokenException If the transaction has no token, which happens when
-     *         it was not created with a tokenization mode that produces one.
+     * @throws MissingTokenException If the API returns no token.
      * @throws TokenException If the operation fails at the API or transport level.
      */
     public function createToken(int $spaceId, int $transactionId): Token;

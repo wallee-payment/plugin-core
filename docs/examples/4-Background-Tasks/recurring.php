@@ -53,7 +53,7 @@ $transactionGateway = new TransactionGateway($sdkProvider, $logger, $settings);
 $recurringGateway = new RecurringTransactionGateway($sdkProvider, $logger);
 $consistencyService = new LineItemConsistencyService($settings, $logger);
 
-$transactionService = new TransactionService($transactionGateway, $consistencyService, $logger);
+$transactionService = new TransactionService($transactionGateway, $consistencyService, $settings, $logger);
 $tokenService = new TokenService(new TokenGateway($sdkProvider, $logger), $logger);
 
 $recurringService = new RecurringTransactionService(
@@ -91,7 +91,7 @@ if ($originalTx->token) {
         echo "    connector configuration:      " . ($activeVersion->connectorConfigurationId ?? '(none)') . "\n";
     }
 } else {
-    echo "Token: None (recurring payment will fail — the original must use tokenizationMode = FORCE_CREATION)\n";
+    echo "Token: None (recurring payment will fail — the original must use a tokenization mode, such as FORCE_CREATION)\n";
 }
 
 // Execute Recurring Payment

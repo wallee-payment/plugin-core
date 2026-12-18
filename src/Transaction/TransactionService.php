@@ -4,7 +4,12 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Transaction;
 
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareInterface;
+use Wallee\PluginCore\SharedKernel\RequestHeaderAwareTrait;
 use Wallee\PluginCore\LineItem\Exception\LineItemConsistencyException;
+use Wallee\PluginCore\LineItem\Exception\MissingUniqueIdException;
+use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
 use Wallee\PluginCore\Localization\LocalizedString;
 use Wallee\PluginCore\Log\DomainLoggerTrait;
@@ -14,9 +19,12 @@ use Wallee\PluginCore\PaymentMethod\PaymentMethod;
 use Wallee\PluginCore\PaymentMethod\PaymentMethodCollection;
 use Wallee\PluginCore\PaymentMethod\PaymentMethodSorting;
 use Wallee\PluginCore\SharedKernel\RetryableOperation;
+use Wallee\PluginCore\Settings\Settings;
+use Wallee\PluginCore\Address\Address;
 use Wallee\PluginCore\Transaction\Exception\TransactionException;
 use Wallee\PluginCore\Transaction\Exception\TransactionNotConfirmableException;
 use Wallee\PluginCore\Transaction\Exception\TransactionTotalNegativeException;
+use Wallee\PluginCore\Transaction\LineItemVersion\TransactionLineItemVersion;
 
 /**
  * Manages the lifecycle of payment transactions.
@@ -26,8 +34,9 @@ use Wallee\PluginCore\Transaction\Exception\TransactionTotalNegativeException;
  * the idempotent "upsert" logic required for seamless session management in shop integrations.
  */
 #[LogContext(domain: 'transaction', subdomain: 'checkout')]
-class TransactionService
+class TransactionService implements RequestHeaderAwareInterface
 {
+    use RequestHeaderAwareTrait;
     use DomainLoggerTrait;
 
     /**
@@ -51,8 +60,9 @@ class TransactionService
      * @param LoggerInterface $logger The system logger.
      */
     public function __construct(
-        private readonly TransactionGatewayInterface $gateway,
+        private TransactionGatewayInterface $gateway,
         private readonly LineItemConsistencyService $consistencyService,
+        private readonly Settings $settings,
         LoggerInterface $logger,
     ) {
         $this->initializeLogger($logger);
@@ -411,14 +421,82 @@ class TransactionService
     }
 
     /**
+     * Replaces the line items of an authorized transaction, for an order that was changed
+     * before its capture.
+     *
+     * Pass the complete new list, not only the differences. The transaction's amount becomes
+     * the new total, and a full capture afterwards takes that amount. As at checkout, a small
+     * rounding difference between the line items and the total is corrected with an
+     * adjustment line.
+     *
+     * The change may still be in progress when this returns, so check the result's state:
+     * the new line items apply once it is SUCCESSFUL, and no capture is accepted before.
+     *
+     * @param int $spaceId The space ID.
+     * @param int $transactionId The transaction ID.
+     * @param LineItemCollection $lineItems The complete new list of line items.
+     * @param float $expectedGrandTotal The order's new total, including tax.
+     * @return TransactionLineItemVersion The resulting change, with its state.
+     * @throws TransactionException If the transaction is not AUTHORIZED, the line items do not
+     *         match the total, or the change is rejected, for example because the new total is
+     *         higher than the authorization allows.
+     */
+    public function updateLineItems(
+        int $spaceId,
+        int $transactionId,
+        LineItemCollection $lineItems,
+        float $expectedGrandTotal,
+    ): TransactionLineItemVersion {
+        $transaction = $this->gateway->get($spaceId, $transactionId);
+
+        if ($transaction->state !== State::AUTHORIZED) {
+            throw new TransactionException(
+                "Line items of transaction {$transactionId} in space {$spaceId} cannot be changed: it is {$transaction->state->value}, not AUTHORIZED.",
+                new LocalizedString("The line items of this transaction can no longer be changed."),
+            );
+        }
+
+        try {
+            $lineItems = $this->prepareLineItems(
+                $lineItems,
+                $expectedGrandTotal,
+                $transaction->requireCurrency(),
+                $spaceId,
+                $transactionId,
+            );
+        } catch (LineItemConsistencyException|MissingUniqueIdException $e) {
+            throw new TransactionException(
+                "Unable to change the line items of transaction {$transactionId} in space {$spaceId}: " . $e->getMessage(),
+                new LocalizedString("Unable to change the line items."),
+                $e,
+            );
+        }
+
+        $version = $this->gateway->updateLineItems($spaceId, $transactionId, $lineItems);
+
+        $this->logger->debug("Transaction line items changed.", [
+            'transactionId' => $transactionId,
+            'spaceId' => $spaceId,
+            'lineItemVersionId' => $version->id,
+            'state' => $version->state->value,
+            'amount' => $version->amount,
+        ]);
+
+        return $version;
+    }
+
+    /**
      * Updates the existing PENDING transaction, retrying updates that conflict with another request.
      *
      * Each attempt re-reads the transaction so the update carries its current version.
+     * In privacy mode, a transaction that holds personal data is not updated: the update
+     * would keep that data.
      * The context must already be prepared (see prepareContext()); every attempt sends it as is.
      *
      * @param TransactionContext $context The desired transaction state.
      * @return Transaction The updated transaction, or the original if the conflict persisted.
-     * @throws TransactionException If the transaction is not PENDING / not found.
+     * @throws TransactionException If the transaction is not PENDING / not found, or holds
+     *         personal data that privacy mode does not send.
      * @throws \Throwable If the update fails for any reason other than a conflict.
      */
     private function updatePendingTransaction(TransactionContext $context): Transaction
@@ -440,13 +518,16 @@ class TransactionService
                         );
                     }
 
+                    if ($this->withholdsPersonalData($context) && self::holdsPersonalData($existingTransaction)) {
+                        throw new TransactionException(
+                            "Transaction {$context->transactionId} in space {$context->spaceId} holds personal data, which privacy mode does not send.",
+                            new LocalizedString("Transaction holds personal data."),
+                        );
+                    }
+
                     // Atomic Update
-                    // We pass the version to the gateway to prevent concurrent overwrites (Optimistic Locking).
-                    return $this->gateway->update(
-                        $existingTransaction->id,
-                        $existingTransaction->version,
-                        $context,
-                    );
+                    // The version just read prevents concurrent overwrites (Optimistic Locking).
+                    return $this->gateway->update($existingTransaction, $context);
                 },
                 static fn (\Throwable $e): bool => $e instanceof TransactionException && $e->isConflict(),
                 function (\Throwable $e, int $attempt) use ($context): void {
@@ -502,11 +583,13 @@ class TransactionService
     /**
      * Prepares the context for creating or updating a transaction: caps a negative total at
      * zero, balances line items that are off the expected total by a rounding difference,
-     * and validates the result.
+     * makes the line items' unique IDs unique, withholds personal data in privacy mode, and
+     * validates the result.
      *
      * Runs once per create or update: update retries and the upsert fallback reuse its result.
      *
      * @throws LineItemConsistencyException If the line items are too far off the expected total.
+     * @throws MissingUniqueIdException If a line item has no unique ID.
      * @throws TransactionException If validation fails.
      */
     private function prepareContext(TransactionContext $context): void
@@ -515,22 +598,127 @@ class TransactionService
         // If the overall total is negative (common with aggressive discounts), we normalize it to zero
         // and adjust line items to satisfy the SDK's non-negative requirement.
         if (isset($context->expectedGrandTotal) && $context->expectedGrandTotal < -0.00000001) {
-            $context->lineItems = $this->consistencyService->sanitizeNegativeLineItems($context->lineItems->all());
+            $context->lineItems = $this->consistencyService->sanitizeNegativeLineItems(
+                $context->lineItems->all(),
+                $context->currencyCode,
+            );
             $context->expectedGrandTotal = 0.0;
         }
 
         // Consistency Enforcement
         // Many payment gateways require that the sum of line items exactly matches the grand total.
         // We use the consistency service to handle potential rounding discrepancies.
-        $context->lineItems = $this->consistencyService->ensureConsistency(
-            $context->lineItems->all(),
+        $context->lineItems = $this->prepareLineItems(
+            $context->lineItems,
             $context->expectedGrandTotal,
             $context->currencyCode,
             $context->spaceId,
             $context->transactionId,
         );
 
+        if ($this->withholdsPersonalData($context)) {
+            $this->withholdPersonalData($context);
+        }
+
         $this->validateContext($context);
+    }
+
+    /**
+     * Makes the line items match the shop's total and gives each one a unique ID.
+     *
+     * @throws LineItemConsistencyException If the difference to the total is too large to correct.
+     * @throws MissingUniqueIdException If a line item has no unique ID.
+     */
+    private function prepareLineItems(
+        LineItemCollection $lineItems,
+        float $expectedGrandTotal,
+        CurrencyCode $currencyCode,
+        int $spaceId,
+        ?int $transactionId,
+    ): LineItemCollection {
+        return $this->consistencyService
+            ->ensureConsistency($lineItems->all(), $expectedGrandTotal, $currencyCode, $spaceId, $transactionId)
+            // After the consistency step, so an adjustment line it adds gets a unique ID too.
+            ->withUniqueIds();
+    }
+
+    /**
+     * Whether this create or update must carry no personal data: privacy mode is on and
+     * the order has not been placed yet.
+     */
+    private function withholdsPersonalData(TransactionContext $context): bool
+    {
+        return $this->settings->isPrivacyModeEnabled() && !$context->orderPlaced;
+    }
+
+    /**
+     * Reduces the context to what privacy mode sends: each address's country, and no
+     * personal details, company details or customer ID. The shop's address objects are
+     * replaced, not modified.
+     */
+    private function withholdPersonalData(TransactionContext $context): void
+    {
+        if (isset($context->billingAddress)) {
+            $context->billingAddress = self::countryOnly($context->billingAddress);
+        }
+        if ($context->shippingAddress !== null) {
+            $context->shippingAddress = self::countryOnly($context->shippingAddress);
+        }
+        $context->billingPersonalDetails = null;
+        $context->shippingPersonalDetails = null;
+        $context->billingCompanyDetails = null;
+        $context->shippingCompanyDetails = null;
+        $context->customerId = null;
+    }
+
+    private static function countryOnly(Address $address): Address
+    {
+        $countryOnly = new Address();
+        $countryOnly->country = $address->country;
+
+        return $countryOnly;
+    }
+
+    /**
+     * Whether a stored transaction holds personal data: a customer ID, or any address,
+     * personal or company field other than the country.
+     *
+     * An update keeps the data it does not send, and a customer ID cannot be removed once it is
+     * set, so in privacy mode a transaction that holds such data is replaced by a new one
+     * instead of being updated.
+     */
+    private static function holdsPersonalData(Transaction $transaction): bool
+    {
+        if (trim($transaction->customerId ?? '') !== '') {
+            return true;
+        }
+
+        $parts = [
+            $transaction->billingPersonalDetails,
+            $transaction->shippingPersonalDetails,
+            $transaction->billingCompanyDetails,
+            $transaction->shippingCompanyDetails,
+        ];
+        foreach ([$transaction->billingAddress, $transaction->shippingAddress] as $address) {
+            if ($address !== null) {
+                $fields = get_object_vars($address);
+                unset($fields['country']);
+                $parts[] = $fields;
+            }
+        }
+
+        foreach ($parts as $part) {
+            if ($part === null) {
+                continue;
+            }
+            foreach (is_array($part) ? $part : get_object_vars($part) as $value) {
+                if ($value !== null && $value !== '') {
+                    return true;
+                }
+            }
+        }
+
+        return false;
     }
 
     /**

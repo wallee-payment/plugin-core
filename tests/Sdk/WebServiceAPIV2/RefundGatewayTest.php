@@ -7,8 +7,11 @@ namespace Wallee\PluginCore\Tests\Sdk\WebServiceAPIV2;
 use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\MockObject\MockObject;
 use PHPUnit\Framework\TestCase;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\Log\LoggerInterface;
 use Wallee\PluginCore\Refund\Exception\RefundException;
+use Wallee\PluginCore\Refund\LineItem\LineItemReduction;
+use Wallee\PluginCore\Refund\LineItem\LineItemReductionCollection;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItem;
 use Wallee\PluginCore\Refund\LineItem\RefundLineItemCollection;
 use Wallee\PluginCore\Refund\Refund;
@@ -16,6 +19,7 @@ use Wallee\PluginCore\Refund\RefundContext;
 use Wallee\PluginCore\Refund\Type as RefundType;
 use Wallee\PluginCore\Sdk\SdkProvider;
 use Wallee\PluginCore\Sdk\WebServiceAPIV2\RefundGateway;
+use Wallee\PluginCore\Tax\Tax;
 use Wallee\PluginCore\Transaction\Transaction;
 use Wallee\Sdk\ApiException;
 use Wallee\Sdk\Model\FailureReason as SdkFailureReason;
@@ -26,6 +30,7 @@ use Wallee\Sdk\Model\Refund as SdkRefund;
 use Wallee\Sdk\Model\RefundCreate as SdkRefundCreate;
 use Wallee\Sdk\Model\RefundSearchResponse as SdkRefundSearchResponse;
 use Wallee\Sdk\Model\RefundState as SdkRefundState;
+use Wallee\Sdk\Model\Tax as SdkTax;
 use Wallee\Sdk\Model\Transaction as SdkTransaction;
 use Wallee\Sdk\Service\RefundsService as SdkRefundsService;
 
@@ -272,6 +277,31 @@ class RefundGatewayTest extends TestCase
         $this->gateway->findByTransaction($spaceId, $transactionId);
     }
 
+    public function testLineItemTaxesAreRead(): void
+    {
+        $sdkTax = new SdkTax();
+        $sdkTax->setTitle('VAT');
+        $sdkTax->setRate(8.1);
+        $sdkLineItem = new SdkLineItem();
+        $sdkLineItem->setUniqueId('mug');
+        $sdkLineItem->setName('Mug');
+        $sdkLineItem->setQuantity(1.0);
+        $sdkLineItem->setAmountIncludingTax(10.0);
+        $sdkLineItem->setUnitPriceIncludingTax(10.0);
+        $untitledTax = new SdkTax();
+        $untitledTax->setRate(2.6);
+        $sdkLineItem->setTaxes([$sdkTax, $untitledTax]);
+        $sdkRefund = $this->sdkRefund(20, $this->sdkTransaction(2, 'CHF'));
+        $sdkRefund->setReducedLineItems([$sdkLineItem]);
+        $this->refundService->method('getPaymentRefundsId')->willReturn($sdkRefund);
+
+        $taxes = $this->gateway->findById(1, 20)->reducedLineItems->first()->getTaxes();
+
+        $this->assertEquals([
+            new Tax('VAT', 8.1),
+            new Tax('Tax', 2.6),
+        ], $taxes);
+    }
 
     public function testRefundDelegatesToServiceAndMapsResult(): void
     {
@@ -284,6 +314,7 @@ class RefundGatewayTest extends TestCase
             10.0,
             'ref-1',
             RefundType::MERCHANT_INITIATED_ONLINE,
+            'refund-1',
             new RefundLineItemCollection(),
         );
 
@@ -303,19 +334,13 @@ class RefundGatewayTest extends TestCase
             }))
             ->willReturn($sdkRefund);
 
-        $result = $this->gateway->refund($spaceId, $context);
+        $result = $this->gateway->refund($spaceId, $context, new LineItemReductionCollection());
 
         $this->assertInstanceOf(Refund::class, $result);
         $this->assertEquals(20, $result->id);
         $this->assertEquals(10.0, $result->amount);
     }
 
-    /**
-     * A caller-supplied externalId is the idempotency key the API uses to
-     * recognise a retried refund instead of creating a duplicate, so it must
-     * reach the SDK payload unchanged rather than being replaced by a
-     * freshly generated one.
-     */
     /**
      * @return array<string, array{float|null}>
      */
@@ -335,7 +360,8 @@ class RefundGatewayTest extends TestCase
             $amount,
             'ref-1',
             RefundType::MERCHANT_INITIATED_ONLINE,
-            new RefundLineItemCollection(new RefundLineItem('item-a', 2, 0.0)),
+            'refund-1',
+            new RefundLineItemCollection(new RefundLineItem('item-a', 2)),
         );
 
         $sdkRefund = new SdkRefund();
@@ -349,14 +375,27 @@ class RefundGatewayTest extends TestCase
             ->with(
                 $this->equalTo(1),
                 $this->callback(fn (SdkRefundCreate $create) => $create->getAmount() === $amount
-                    && count($create->getReductions() ?? []) === 1),
+                    && array_map(
+                        static fn ($reduction): array => [
+                            $reduction->getLineItemUniqueId(),
+                            $reduction->getQuantityReduction(),
+                            $reduction->getUnitPriceReduction(),
+                        ],
+                        $create->getReductions(),
+                    ) === [['item-a', 2.0, 0.0], ['discount-1', 0.0, -0.33]]),
             )
             ->willReturn($sdkRefund);
 
-        $this->assertSame(6.67, $this->gateway->refund(1, $context)->amount);
+        $this->assertSame(6.67, $this->gateway->refund(1, $context, new LineItemReductionCollection(
+            new LineItemReduction('item-a', 2.0, 0.0),
+            new LineItemReduction('discount-1', 0.0, -0.33),
+        ))->amount);
     }
 
-    public function testRefundForwardsCallerSuppliedExternalId(): void
+    /**
+     * The API recognises a retried refund by its external ID, so it must be sent unchanged.
+     */
+    public function testRefundSendsTheExternalId(): void
     {
         $spaceId = 1;
         $transaction = new Transaction();
@@ -367,8 +406,8 @@ class RefundGatewayTest extends TestCase
             10.0,
             'ref-1',
             RefundType::MERCHANT_INITIATED_ONLINE,
+            'shop-retry-key-1',
             new RefundLineItemCollection(),
-            externalId: 'shop-retry-key-1',
         );
 
         $sdkRefund = new SdkRefund();
@@ -385,43 +424,7 @@ class RefundGatewayTest extends TestCase
             )
             ->willReturn($sdkRefund);
 
-        $this->gateway->refund($spaceId, $context);
-    }
-
-    /**
-     * Without a caller-supplied externalId, a generated one must still be
-     * sent: the SDK setter rejects null/empty, so omitting the field
-     * entirely is not an option here.
-     */
-    public function testRefundGeneratesExternalIdWhenNotSupplied(): void
-    {
-        $spaceId = 1;
-        $transaction = new Transaction();
-        $transaction->id = 2;
-
-        $context = new RefundContext(
-            $transaction->id,
-            10.0,
-            'ref-1',
-            RefundType::MERCHANT_INITIATED_ONLINE,
-            new RefundLineItemCollection(),
-        );
-
-        $sdkRefund = new SdkRefund();
-        $sdkRefund->setId(22);
-        $sdkRefund->setAmount(10.0);
-        $sdkRefund->setExternalId('generated');
-        $sdkRefund->setState(SdkRefundState::PENDING);
-
-        $this->refundService->expects($this->once())
-            ->method('postPaymentRefunds')
-            ->with(
-                $this->equalTo($spaceId),
-                $this->callback(fn (SdkRefundCreate $create) => is_string($create->getExternalId()) && $create->getExternalId() !== ''),
-            )
-            ->willReturn($sdkRefund);
-
-        $this->gateway->refund($spaceId, $context);
+        $this->gateway->refund($spaceId, $context, new LineItemReductionCollection());
     }
 
     public function testRefundMapsFailureReason(): void
@@ -434,6 +437,7 @@ class RefundGatewayTest extends TestCase
             10.0,
             'ref-fail',
             RefundType::MERCHANT_INITIATED_ONLINE,
+            'refund-1',
             new RefundLineItemCollection(),
         );
 
@@ -454,7 +458,7 @@ class RefundGatewayTest extends TestCase
             ->method('postPaymentRefunds')
             ->willReturn($sdkRefund);
 
-        $result = $this->gateway->refund($spaceId, $context);
+        $result = $this->gateway->refund($spaceId, $context, new LineItemReductionCollection());
 
         $this->assertNotNull($result->failureReason);
         $this->assertSame('Insufficient funds', $result->failureReason->localize('en-US'));
@@ -471,6 +475,7 @@ class RefundGatewayTest extends TestCase
             10.0,
             'ref-dates',
             RefundType::MERCHANT_INITIATED_ONLINE,
+            'refund-1',
             new RefundLineItemCollection(),
         );
 
@@ -489,7 +494,7 @@ class RefundGatewayTest extends TestCase
             ->method('postPaymentRefunds')
             ->willReturn($sdkRefund);
 
-        $result = $this->gateway->refund($spaceId, $context);
+        $result = $this->gateway->refund($spaceId, $context, new LineItemReductionCollection());
 
         $this->assertInstanceOf(\DateTimeImmutable::class, $result->failedOn);
         $this->assertSame($failedOn->getTimestamp(), $result->failedOn->getTimestamp());
@@ -504,6 +509,7 @@ class RefundGatewayTest extends TestCase
             10.0,
             'ref-retry',
             RefundType::MERCHANT_INITIATED_ONLINE,
+            'refund-1',
             new RefundLineItemCollection(),
         );
 
@@ -511,7 +517,7 @@ class RefundGatewayTest extends TestCase
             ->willThrowException(new ApiException('Connection failed', 0));
 
         try {
-            $this->gateway->refund(1, $context);
+            $this->gateway->refund(1, $context, new LineItemReductionCollection());
             $this->fail('Expected a RefundException to be thrown.');
         } catch (RefundException $e) {
             $this->assertTrue($e->isRetryable());
@@ -525,6 +531,7 @@ class RefundGatewayTest extends TestCase
             10.0,
             'ref-no-retry',
             RefundType::MERCHANT_INITIATED_ONLINE,
+            'refund-1',
             new RefundLineItemCollection(),
         );
 
@@ -532,7 +539,7 @@ class RefundGatewayTest extends TestCase
             ->willThrowException(new \RuntimeException('Something else went wrong.'));
 
         try {
-            $this->gateway->refund(1, $context);
+            $this->gateway->refund(1, $context, new LineItemReductionCollection());
             $this->fail('Expected a RefundException to be thrown.');
         } catch (RefundException $e) {
             $this->assertFalse($e->isRetryable());
@@ -550,17 +557,18 @@ class RefundGatewayTest extends TestCase
             10.0,
             'ref-currency',
             RefundType::MERCHANT_INITIATED_ONLINE,
+            'refund-1',
             new RefundLineItemCollection(),
-        ));
+        ), new LineItemReductionCollection());
 
-        $this->assertSame('CHF', $result->currency);
+        $this->assertEquals(new CurrencyCode('CHF'), $result->currency);
     }
 
     public function testCurrencyIsMappedFromEmbeddedTransactionOnRead(): void
     {
         $this->refundService->method('getPaymentRefundsId')->willReturn($this->sdkRefund(20, $this->sdkTransaction(2, 'EUR')));
 
-        $this->assertSame('EUR', $this->gateway->findById(1, 20)->currency);
+        $this->assertEquals(new CurrencyCode('EUR'), $this->gateway->findById(1, 20)->currency);
     }
 
     public function testCurrencyIsMappedFromEmbeddedTransactionOnSearch(): void
@@ -571,7 +579,7 @@ class RefundGatewayTest extends TestCase
         ]));
 
         $currencies = array_map(
-            static fn (Refund $refund): ?string => $refund->currency,
+            static fn (Refund $refund): ?string => $refund->currency?->value,
             $this->gateway->findByTransaction(1, 2)->all(),
         );
 
@@ -591,8 +599,9 @@ class RefundGatewayTest extends TestCase
             10.0,
             'ref-no-transaction',
             RefundType::MERCHANT_INITIATED_ONLINE,
+            'refund-1',
             new RefundLineItemCollection(),
-        ))->currency);
+        ), new LineItemReductionCollection())->currency);
     }
 
     public function testCurrencyIsNullWhenTheTransactionReportsNoCurrency(): void

@@ -36,7 +36,7 @@ $persistence = new FilePersistence(__DIR__ . '/session.json');
 $gateway = new TransactionGateway($sdkProvider, $logger, $settings);
 $consistency = new LineItemConsistencyService($settings, $logger);
 
-$service = new TransactionService($gateway, $consistency, $logger);
+$service = new TransactionService($gateway, $consistency, $settings, $logger);
 
 // Load Session
 try {
@@ -49,6 +49,10 @@ echo "Confirming Checkout for Transaction ID: $transactionId (Mode: Payment Page
 
 // Generate URL
 try {
+    // The customer placed the order: confirm the transaction, so the payment can be processed.
+    // A shop does this once its own order exists.
+    $service->confirmTransaction((int)$spaceId, $transactionId);
+
     $paymentUrl = $service->getPaymentUrl((int)$spaceId, $transactionId)->value;
 
     echo "\n---------------------------------------------------\n";

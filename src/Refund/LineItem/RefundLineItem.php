@@ -7,25 +7,24 @@ namespace Wallee\PluginCore\Refund\LineItem;
 use Wallee\PluginCore\SharedKernel\JsonStringableTrait;
 
 /**
- * A single line item reduction to apply as part of a refund.
- *
- * NOTE: `unitPriceReduction` is the price reduction applied to each of the
- * remaining (non-returned) units, NOT the total reduction for the item.
- * See docs/3-Post-Payment/Refund.md for the full calculation formula.
+ * A line of a refund: which line item, how many units come back and what the customer gets.
  */
 final class RefundLineItem
 {
     use JsonStringableTrait;
 
     /**
-     * @param string $uniqueId The unique ID of the original line item being reduced.
-     * @param float $returnedQuantity The number of units being physically returned.
-     * @param float $unitPriceReduction The price reduction applied to each remaining (non-returned) unit.
+     * @param string $uniqueId The unique ID of the line item, as returned by
+     *        {@see \Wallee\PluginCore\Refund\RefundService::getRefundableLineItems()}.
+     * @param float $returnedQuantity The number of units the customer returns; 0 when they keep them all.
+     * @param float|null $amount What the customer gets back for this line in total, including tax and
+     *        after discounts. Leave it null to refund the returned units at the price paid: their price
+     *        less their share of the discounts. On a discount line, the amount is negative.
      */
     public function __construct(
         public readonly string $uniqueId,
-        public readonly float $returnedQuantity,
-        public readonly float $unitPriceReduction,
+        public readonly float $returnedQuantity = 0.0,
+        public readonly ?float $amount = null,
     ) {
     }
 }

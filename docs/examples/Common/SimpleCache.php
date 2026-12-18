@@ -18,7 +18,7 @@ use Wallee\PluginCore\SharedKernel\CacheInterface;
  * the API call, the same way two separate admin-page loads would in a real
  * shop.
  *
- * A real plugin should point this at whatever cache the host application
+ * A real plugin should point this at whatever cache the shop
  * already has (Redis, APCu, a framework's cache pool) instead — implementing
  * this same {@see CacheInterface}. See "Caching label descriptors and their
  * groups" in docs/1-Getting-Started/GlobalData.md.

@@ -25,6 +25,14 @@ class LineItemAttributeTest extends TestCase
         $this->assertSame('option144', $attribute->id);
     }
 
+    public function testConstructorRepairsBrokenEncodingInLabelAndValue(): void
+    {
+        $attribute = new LineItemAttribute('size', "Gr\xF6sse", "\xFCber");
+
+        $this->assertSame('Gr?sse', $attribute->label);
+        $this->assertSame('?ber', $attribute->value);
+    }
+
     public function testConstructorStripsNonAlphanumericCharactersFromTheKey(): void
     {
         $attribute = new LineItemAttribute('option-144!', 'Size', 'M');
@@ -37,6 +45,13 @@ class LineItemAttributeTest extends TestCase
         $attribute = new LineItemAttribute(str_repeat('a', 50), 'Size', 'M');
 
         $this->assertSame(str_repeat('a', 40), $attribute->id);
+    }
+
+    public function testConstructorTruncatesTheLabelTo512Characters(): void
+    {
+        $attribute = new LineItemAttribute('size', str_repeat('a', 600), 'M');
+
+        $this->assertSame(str_repeat('a', 512), $attribute->label);
     }
 
     public function testConstructorTruncatesTheValueTo512Characters(): void

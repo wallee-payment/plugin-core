@@ -7,6 +7,7 @@ error_reporting(E_ALL & ~E_DEPRECATED);
 
 use Wallee\PluginCore\Address\Address;
 use Wallee\PluginCore\Customer\PersonalDetails;
+use Wallee\PluginCore\GlobalData\Currency\CurrencyCode;
 use Wallee\PluginCore\LineItem\LineItem;
 use Wallee\PluginCore\LineItem\LineItemCollection;
 use Wallee\PluginCore\LineItem\LineItemConsistencyService;
@@ -41,7 +42,7 @@ $gateway = new TransactionGateway($sdkProvider, $logger, $settings);
 
 $consistency = new LineItemConsistencyService($settings, $logger);
 
-$service = new TransactionService($gateway, $consistency, $logger);
+$service = new TransactionService($gateway, $consistency, $settings, $logger);
 
 // Initialize Session (Clean Slate)
 $sessionFile = __DIR__ . '/session.json';
@@ -56,7 +57,7 @@ echo "Building Cart (1x Swiss Watch)...\n";
 $context = new TransactionContext();
 $context->spaceId = (int)$spaceId;
 $context->merchantReference = 'DEMO-' . uniqid();
-$context->currencyCode = 'CHF';
+$context->currencyCode = new CurrencyCode('CHF');
 $context->language = 'en-US';
 // Your shop's ID for a customer with an account: the token created below is
 // linked to this customer. Leave customerId null for a guest checkout.
@@ -118,7 +119,11 @@ $context->metaData = ['shopPaymentMethodId' => '6001'];
 echo "Sending to Wallee...\n";
 
 try {
-    $transaction = $service->upsert($context, $persistence);
+    // withHeader() returns a copy of the service whose API calls carry the header.
+    // $service itself sends no extra header.
+    $transaction = $service
+        ->withHeader('x-example-header', 'example-value')
+        ->upsert($context, $persistence);
 
     echo "\n[SUCCESS] Transaction Created: " . $transaction->id . "\n";
     echo "State: " . $transaction->state->value . "\n";

@@ -13,6 +13,7 @@ use Wallee\PluginCore\Refund\State as PluginCoreRefundState;
 use Wallee\PluginCore\Token\Version\State as PluginCoreTokenVersionState;
 use Wallee\PluginCore\Transaction\Completion\State as PluginCoreTransactionCompletionState;
 use Wallee\PluginCore\Transaction\Invoice\State as PluginCoreTransactionInvoiceState;
+use Wallee\PluginCore\Transaction\LineItemVersion\State as PluginCoreTransactionLineItemVersionState;
 use Wallee\PluginCore\Transaction\State as PluginCoreTransactionState;
 use Wallee\PluginCore\Transaction\Void\State as PluginCoreTransactionVoidState;
 use Wallee\Sdk\Model\CreationEntityState as SdkCreationEntityState;
@@ -22,6 +23,7 @@ use Wallee\Sdk\Model\RefundState as SdkRefundState;
 use Wallee\Sdk\Model\TokenVersionState as SdkTokenVersionState;
 use Wallee\Sdk\Model\TransactionCompletionState as SdkTransactionCompletionState;
 use Wallee\Sdk\Model\TransactionInvoiceState as SdkTransactionInvoiceState;
+use Wallee\Sdk\Model\TransactionLineItemVersionState as SdkTransactionLineItemVersionState;
 use Wallee\Sdk\Model\TransactionState as SdkTransactionState;
 use Wallee\Sdk\Model\TransactionVoidState as SdkTransactionVoidState;
 
@@ -70,6 +72,10 @@ class StateSynchronizationTest extends TestCase
             'Transaction Invoice States' => [
                 SdkTransactionInvoiceState::class,
                 PluginCoreTransactionInvoiceState::class,
+            ],
+            'Transaction Line Item Version States' => [
+                SdkTransactionLineItemVersionState::class,
+                PluginCoreTransactionLineItemVersionState::class,
             ],
             'Transaction Void States' => [
                 SdkTransactionVoidState::class,

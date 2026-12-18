@@ -45,8 +45,8 @@ Extend `DefaultSettingsProvider` and implement `getSpaceId()`, `getUserId()` and
 | `getIntegrationMode()` | `IntegrationMode::PAYMENT_PAGE` | How the payment form is shown. |
 | `getLineItemConsistencyEnabled()` | `null` (on) | Whether a small gap between the line items and the total is balanced with an adjustment line. |
 | `getLineItemConsistencyMaxMinorUnits()` | `null` (10) | The largest gap that adjustment may balance, in minor units of the currency. See [Line Items Must Match the Total](../2-Checkout-Flow/Checkout.md#line-items-must-match-the-total). |
-| `getLineItemRoundingStrategy()` | `null` (per line item) | Whether line amounts are rounded one by one or only as a sum. |
 | `getLogLevel()` | `null` (`'INFO'`) | The log level PluginCore logs at. |
+| `getPrivacyModeEnabled()` | `null` (off) | Whether transactions carry each address's country and no other personal data until the order is placed. See [Privacy Mode](../2-Checkout-Flow/Checkout.md#privacy-mode). |
 
 > [!TIP]
 > Pass a `ClientMetadataProviderInterface` as the second argument to identify your shop system and plugin version on every call. It is optional, but it is what makes a support case traceable back to a concrete installation — see [Plugin Identification](PluginIdentification.md).
@@ -68,15 +68,28 @@ Every service and gateway takes a logger implementing `Wallee\PluginCore\Log\Log
   If you can't extend your platform's logger, a small class that implements the interface and forwards each call works too.
 - Without `psr/log`, implement the same methods on a class of your own — see [`SimpleLogger.php`](../examples/Common/SimpleLogger.php) for a minimal one. The same class keeps working if `psr/log` is installed later.
 
-## Verify the Install
+## Check the Credentials
 
-The quickest check that credentials work is a global-data lookup, because it needs no Space ID and touches no merchant data:
+`SdkProvider::checkConnection()` tells you whether the configured credentials work for the configured space. Call it when the merchant saves the settings, or behind a "Test connection" button:
 
 ```php
-$currencies = $globalDataService->getCurrencies();
+use Wallee\PluginCore\Sdk\ConnectionStatus;
+
+$message = match ($sdkProvider->checkConnection()) {
+    ConnectionStatus::CONNECTED => 'The connection works.',
+    ConnectionStatus::INVALID_CREDENTIALS => 'The user ID or the API secret is wrong.',
+    ConnectionStatus::SPACE_NOT_ACCESSIBLE => 'The space does not exist, or the user has no access to it.',
+};
 ```
 
-If that returns a populated collection, the client is configured correctly. See [Global Data](GlobalData.md) for the full set of lookups.
+- **Values that are not saved yet:** build the `SdkProvider` from a settings provider that returns the values from the form. An empty user ID, API secret or space ID throws an `\InvalidArgumentException`, so check for empty fields first.
+- **If the check can't be done**, for example because the API can't be reached, a `ConnectionCheckException` is thrown. It says nothing about the credentials, so don't report them as wrong.
+- **Permissions are not checked.** A user with access to the space may still lack the permission for a single operation, such as creating refunds.
+
+> [!NOTE]
+> Don't use a [Global Data](GlobalData.md) lookup to check the settings: it also succeeds with a wrong space ID.
+
+👉 **See this in action:** [check_credentials.php](../examples/1-Getting-Started/check_credentials.php)
 
 ## Running the Examples
 

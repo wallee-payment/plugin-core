@@ -103,6 +103,16 @@ class StateValidator
                 // Returns all states in the sequence after the current one, up to and including the target.
                 return array_slice($sequence, $previousIndex + 1, $currentIndex - $previousIndex);
             }
+
+            // A state that branches off the sequence (e.g. DECLINE, reached only from
+            // COMPLETED): catch up to the state it branches from, then apply it.
+            if ($previousIndex !== false && $currentIndex === false) {
+                foreach (array_slice($sequence, $previousIndex + 1, null, true) as $index => $state) {
+                    if ($enumClass::from($state)->canTransitionTo($remoteStateCase)) {
+                        return [...array_slice($sequence, $previousIndex + 1, $index - $previousIndex), $remoteState];
+                    }
+                }
+            }
         }
 
         // Stale or Invalid Transition
