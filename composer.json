@@ -15,7 +15,7 @@
     },
     "require": {
         "php": ">=8.2",
-        "wallee/sdk": "^5.0"
+        "wallee/sdk": "^5.3.1"
     },
     "conflict": {
         "psr/log": "<2.0"

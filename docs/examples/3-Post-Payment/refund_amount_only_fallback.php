@@ -25,9 +25,9 @@ namespace MyPlugin\ExampleRefundImplementation;
  * php refund_amount_only_fallback.php <session_file> <transaction_id>
  *
  * The transaction needs a captured line with quantity 2 or more. Run these first:
- *   php ../2-Checkout-Flow/3_start_checkout.php
- *   php ../2-Checkout-Flow/4_modify_cart.php   (sets the Swiss Watch to qty 2)
- *   php ../2-Checkout-Flow/5_confirm_manual.php
+ *   php ../2-Checkout-Flows/StandardCheckout/3_start_checkout.php
+ *   php ../2-Checkout-Flows/StandardCheckout/4_modify_cart.php   (sets the Swiss Watch to qty 2)
+ *   php ../2-Checkout-Flows/StandardCheckout/5_confirm_manual.php
  *   php capture.php
  */
 

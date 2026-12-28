@@ -104,9 +104,15 @@ class DefaultStateFetcherTest extends TestCase
     }
 
     /**
-     * Data provider for supported entity types and their corresponding SDK service classes.
+     * Data provider for supported entity types, their SDK service classes and the read operation
+     * each service exposes.
      *
-     * @return array<string, array{0: string, 1: string, 2: string}> The dataset.
+     * The operation name is part of the dataset rather than assumed, because this API version has
+     * no uniform `read()` method: every service names its own, and the fetcher carries a mapping
+     * that has to stay in step with the SDK. Naming them here is what makes a drifted mapping fail
+     * a test instead of failing a webhook.
+     *
+     * @return array<string, array{0: string, 1: string, 2: string, 3: string}> The dataset.
      */
     public static function supportedEntitiesProvider(): array
     {
@@ -115,41 +121,49 @@ class DefaultStateFetcherTest extends TestCase
                 'DeliveryIndication',
                 DeliveryIndicationsService::class,
                 'PENDING',
+                'getPaymentDeliveryIndicationsId',
             ],
             'ManualTask' => [
                 'ManualTask',
                 ManualTasksService::class,
                 'DONE',
+                'getManualTasksId',
             ],
             'Refund' => [
                 'Refund',
                 RefundsService::class,
                 'SUCCESSFUL',
+                'getPaymentRefundsId',
             ],
             'Token' => [
                 'Token',
                 TokensService::class,
                 'ACTIVE',
+                'getPaymentTokensId',
             ],
             'Transaction' => [
                 'Transaction',
                 TransactionsService::class,
                 'CONFIRMED',
+                'getPaymentTransactionsId',
             ],
             'TransactionCompletion' => [
                 'TransactionCompletion',
                 TransactionCompletionsService::class,
                 'SUCCESSFUL',
+                'getPaymentTransactionsCompletionsId',
             ],
             'TransactionInvoice' => [
                 'TransactionInvoice',
                 TransactionInvoicesService::class,
                 'PAID',
+                'getPaymentTransactionsInvoicesId',
             ],
             'TransactionVoid' => [
                 'TransactionVoid',
                 TransactionVoidsService::class,
                 'SUCCESSFUL',
+                'getPaymentTransactionsVoidsId',
             ],
         ];
     }
@@ -195,18 +209,25 @@ class DefaultStateFetcherTest extends TestCase
     }
 
     /**
-     * Verifies that the correct service is invoked to fetch state for all supported entities.
+     * Verifies that the correct service and read operation are invoked for all supported entities.
      *
-     * @dataProvider supportedEntitiesProvider
+     * The service is mocked as it actually is, rather than with an invented `read()` method. That
+     * distinction decides which branch of the fetcher runs: adding a method the real class does not
+     * have would make its `method_exists()` check pass and exercise a path this API version never
+     * takes, leaving the operation-name mapping — the part that actually runs in production —
+     * untested.
      *
      * @param string $technicalName The technical name of the entity.
      * @param class-string $serviceClass The SDK service class name.
      * @param string $expectedState The expected return state value.
+     * @param string $readOperation The read operation this service exposes.
      */
+    #[DataProvider('supportedEntitiesProvider')]
     public function testFetchStateCallsCorrectServiceForSupportedEntities(
         string $technicalName,
         string $serviceClass,
         string $expectedState,
+        string $readOperation,
     ): void {
         // --- Arrange ---
         $request = $this->createRequest(
@@ -220,14 +241,12 @@ class DefaultStateFetcherTest extends TestCase
             ->method('getState', )
             ->willReturn($expectedState, );
 
-        $serviceMock = $this->getMockBuilder($serviceClass, )
-            ->disableOriginalConstructor()
-            ->addMethods(['read', ])
-            ->getMock();
+        $serviceMock = $this->createMock($serviceClass, );
 
+        // This API takes the entity ID first and the space ID second.
         $serviceMock->expects($this->once(), )
-            ->method('read', )
-            ->with(1234, 567, )
+            ->method($readOperation, )
+            ->with(567, 1234, )
             ->willReturn($mockEntity, );
 
         $this->services[$serviceClass] = $serviceMock;

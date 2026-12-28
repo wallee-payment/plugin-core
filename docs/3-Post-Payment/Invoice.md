@@ -61,7 +61,7 @@ $criteria = new InvoiceSearchCriteria(
 );
 ```
 
-The operators, and how dates are compared, are listed under [Searching Transactions](../2-Checkout-Flow/Checkout.md#searching-transactions).
+The operators, and how dates are compared, are listed under [Searching Transactions](../2-Checkout-Flows/StandardCheckout/Checkout.md#searching-transactions).
 
 ## Example
 

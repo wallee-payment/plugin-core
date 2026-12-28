@@ -44,9 +44,9 @@ Extend `DefaultSettingsProvider` and implement `getSpaceId()`, `getUserId()` and
 | `getBaseUrl()` | `null` (production) | The API address. |
 | `getIntegrationMode()` | `IntegrationMode::PAYMENT_PAGE` | How the payment form is shown. |
 | `getLineItemConsistencyEnabled()` | `null` (on) | Whether a small gap between the line items and the total is balanced with an adjustment line. |
-| `getLineItemConsistencyMaxMinorUnits()` | `null` (10) | The largest gap that adjustment may balance, in minor units of the currency. See [Line Items Must Match the Total](../2-Checkout-Flow/Checkout.md#line-items-must-match-the-total). |
+| `getLineItemConsistencyMaxMinorUnits()` | `null` (10) | The largest gap that adjustment may balance, in minor units of the currency. See [Line Items Must Match the Total](../2-Checkout-Flows/StandardCheckout/Checkout.md#line-items-must-match-the-total). |
 | `getLogLevel()` | `null` (`'INFO'`) | The log level PluginCore logs at. |
-| `getPrivacyModeEnabled()` | `null` (off) | Whether transactions carry each address's country and no other personal data until the order is placed. See [Privacy Mode](../2-Checkout-Flow/Checkout.md#privacy-mode). |
+| `getPrivacyModeEnabled()` | `null` (off) | Whether transactions carry each address's country and no other personal data until the order is placed. See [Privacy Mode](../2-Checkout-Flows/StandardCheckout/Checkout.md#privacy-mode). |
 
 > [!TIP]
 > Pass a `ClientMetadataProviderInterface` as the second argument to identify your shop system and plugin version on every call. It is optional, but it is what makes a support case traceable back to a concrete installation — see [Plugin Identification](PluginIdentification.md).
@@ -98,4 +98,4 @@ The runnable scripts under [`docs/examples/`](../examples/) are the fastest way 
 ## Next Steps
 
 - [Error Handling](ErrorHandling.md) — how PluginCore reports failures, and which ones are worth retrying.
-- [Checkout](../2-Checkout-Flow/Checkout.md) — create your first transaction.
+- [Checkout](../2-Checkout-Flows/StandardCheckout/Checkout.md) — create your first transaction.

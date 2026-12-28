@@ -22,4 +22,4 @@ Runnable scripts for this chapter live in [`examples/1-Getting-Started/`](../exa
 
 ---
 
-[← Documentation index](../README.md) · [Chapter 2: Checkout Flow →](../2-Checkout-Flow/README.md)
+[← Documentation index](../README.md) · [Chapter 2: Checkout Flows →](../2-Checkout-Flows/README.md)

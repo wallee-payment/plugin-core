@@ -4,7 +4,7 @@ The Wallee Portal exposes a handful of lookup lists that describe *what the Wall
 
 This is **global data** — every space sees the same values, so **none of these lookups take a space ID**. That is what separates it from the rest of PluginCore, and why it lives behind one facade instead of five.
 
-A plugin typically needs this data to build a currency or language picker, to validate a shop's configuration against what the Wallee Portal actually accepts, or to resolve the descriptor IDs on a [ChargeAttempt](../2-Checkout-Flow/Charge.md)'s labels into human-readable names.
+A plugin typically needs this data to build a currency or language picker, to validate a shop's configuration against what the Wallee Portal actually accepts, or to resolve the descriptor IDs on a [ChargeAttempt](../2-Checkout-Flows/StandardCheckout/Charge.md)'s labels into human-readable names.
 
 ## Key Components
 

@@ -35,7 +35,7 @@ $context = new TransactionContext();
 $context->tokenizationMode = TokenizationModeEnum::FORCE_CREATION;
 ```
 
-The token this produces — reading its active version, or deleting it when the customer withdraws consent — is covered in [Token](../2-Checkout-Flow/Token.md).
+The token this produces — reading its active version, or deleting it when the customer withdraws consent — is covered in [Token](../2-Checkout-Flows/StandardCheckout/Token.md).
 
 ### Step 1: Configure the Service
 
@@ -94,8 +94,8 @@ A working example is provided in the `example` directory.
 > [!IMPORTANT]
 > The recurring payment example requires a transaction that was created **with tokenization enabled** and has already been paid. You must run the updated Checkout examples first to create such a transaction.
 
-1. **Start Checkout**: Run `docs/examples/2-Checkout-Flow/3_start_checkout.php` (it includes `FORCE_CREATION` tokenization).
-2. **Confirm & Pay**: Run one of the `docs/examples/2-Checkout-Flow/5_confirm_*.php` scripts matching your integration mode (e.g. `5_confirm_manual.php`) and follow the link to pay.
+1. **Start Checkout**: Run `docs/examples/2-Checkout-Flows/StandardCheckout/3_start_checkout.php` (it includes `FORCE_CREATION` tokenization).
+2. **Confirm & Pay**: Run one of the `docs/examples/2-Checkout-Flows/StandardCheckout/5_confirm_*.php` scripts matching your integration mode (e.g. `5_confirm_manual.php`) and follow the link to pay.
 3. **Trigger Recurring**: Run `docs/examples/4-Background-Tasks/recurring.php`.
     * This script automatically detects the active session from the Checkout example.
     * Alternatively, you can pass the transaction ID manually:

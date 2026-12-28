@@ -40,4 +40,10 @@ class EnvSettingsProvider extends DefaultSettingsProvider
             default => IntegrationMode::PAYMENT_PAGE,
         };
     }
+
+    public function isExpressCheckoutEnabled(): ?bool
+    {
+        // Opt in for the demo with PLUGINCORE_DEMO_EXPRESS_CHECKOUT=1; anything else leaves the default (off).
+        return getenv('PLUGINCORE_DEMO_EXPRESS_CHECKOUT') === '1' ? true : null;
+    }
 }

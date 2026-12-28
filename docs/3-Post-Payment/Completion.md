@@ -56,7 +56,7 @@ if ($version->state === LineItemVersionState::SUCCESSFUL) {
 
 Items can be removed, changed, replaced or added. Build them as you do at checkout: a small rounding difference between the items and the total is corrected in the same way.
 
-- **When:** while the transaction is `AUTHORIZED`, as often as needed until the first capture or void. Before that, while the transaction is `PENDING`, change the items with [`upsert()`](../2-Checkout-Flow/Checkout.md). Don't use `upsert()` for an authorized transaction: it would create a new one.
+- **When:** while the transaction is `AUTHORIZED`, as often as needed until the first capture or void. Before that, while the transaction is `PENDING`, change the items with [`upsert()`](../2-Checkout-Flows/StandardCheckout/Checkout.md). Don't use `upsert()` for an authorized transaction: it would create a new one.
 - **How much:** the new total can't be higher than the highest amount authorized so far. Some payment methods allow a higher one. A total that is too high is rejected with a `TransactionException`.
 - **State:** a change within the authorized amount usually applies at once. With any other state than `SUCCESSFUL`, the new items don't apply, or not yet. While a change is `PENDING`, captures and voids are rejected, so try again later.
 

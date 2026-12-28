@@ -12,15 +12,15 @@ Install the library, wire it to your Wallee Portal credentials, and learn the tw
 
 **You will finish with** a configured `SdkProvider` and a verified connection to the Wallee Portal.
 
-### [2. Checkout Flow](2-Checkout-Flow/README.md)
+### [2. Checkout Flows](2-Checkout-Flows/README.md)
 
-The customer-facing half: showing available payment methods, creating a transaction from a cart, rendering the payment form, and optionally saving credentials for later.
+The customer-facing half, in two flows. The standard checkout shows the available payment methods, creates a transaction from a cart, renders the payment form, and optionally saves credentials for later. Express Checkout lets the customer pay from the cart or product page with a wallet.
 
 **You will finish with** an authorized transaction and, if you asked for one, a reusable token.
 
 ### [3. Post-Payment](3-Post-Payment/README.md)
 
-Settling that authorization — capturing or voiding the funds, refunding all or part of it, retrieving the invoices, packing slips and credit notes the Wallee Portal generates, and reading the comments on a transaction.
+Settling that authorization — capturing or voiding the funds, deciding whether a captured order is safe to ship, refunding all or part of it, retrieving the invoices, packing slips and credit notes the Wallee Portal generates, and reading the comments on a transaction.
 
 **You will finish with** a fully settled transaction and the paperwork to back it up.
 

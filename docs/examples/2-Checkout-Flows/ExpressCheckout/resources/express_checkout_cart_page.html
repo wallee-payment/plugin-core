@@ -1,0 +1,103 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>PluginCore Express Checkout Simulation</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+            background-color: #f7f7f7;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            margin: 0;
+        }
+
+        .cart {
+            background: white;
+            padding: 2rem;
+            border-radius: 8px;
+            box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+            width: 100%;
+            max-width: 480px;
+        }
+
+        .cart table {
+            width: 100%;
+            border-collapse: collapse;
+            margin-bottom: 1.5rem;
+        }
+
+        .cart td {
+            padding: 0.5rem 0;
+            border-bottom: 1px solid #eee;
+        }
+
+        .cart td:last-child {
+            text-align: right;
+        }
+
+        /*
+         * The wallet buttons render into this element. Give it room: the handler script
+         * sizes the buttons to the container, and a collapsed container shows nothing.
+         * When the widget is unavailable the rendered script sets display: none on it,
+         * so the layout below closes up as if the section had never been there.
+         */
+        #express-checkout-container {
+            min-height: 48px;
+            margin-bottom: 1rem;
+        }
+
+        .divider {
+            text-align: center;
+            color: #888;
+            margin: 1rem 0;
+        }
+
+        .checkout-button {
+            display: block;
+            width: 100%;
+            background-color: #007bff;
+            color: white;
+            border: none;
+            padding: 12px 20px;
+            font-size: 16px;
+            cursor: pointer;
+            border-radius: 4px;
+        }
+    </style>
+</head>
+
+<body>
+    <div class="cart">
+        <h1>Your cart</h1>
+        <table>
+            <tr><td>Example product</td><td>EUR 20.00</td></tr>
+            <tr><td><strong>Total</strong></td><td><strong>EUR 20.00</strong></td></tr>
+        </table>
+
+        <!--
+            Express Checkout goes ABOVE the standard checkout button: it is the shortcut, and the
+            button below is the path that stays when the shortcut is not offered.
+
+            {{express_checkout}} is replaced with ExpressCheckoutRenderService::renderHtml(), which
+            emits the container <div> and both <script> tags. When Express Checkout is switched
+            off in the settings it is replaced with nothing at all, and this page is an ordinary
+            cart page with one button.
+
+            The session keeps the cart as it was when the widget appeared. If this page lets the
+            customer change the cart (a quantity, a coupon), call this after each change:
+                window.ExpressCheckoutWidget.reload('express-checkout-container');
+        -->
+        {{express_checkout}}
+
+        <div class="divider">or</div>
+
+        <button class="checkout-button" type="button">Proceed to checkout</button>
+    </div>
+</body>
+
+</html>

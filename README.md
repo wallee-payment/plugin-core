@@ -30,7 +30,7 @@ The library is divided into major functional components, each designed for robus
 
 ### 1. Checkout Engine
 The core of the payment flow. Handles transaction creation and management with a sophisticated "upsert" strategy, ensuring seamless navigation without duplicate charges.
-*   **[Read Checkout Docs](docs/2-Checkout-Flow/Checkout.md)**
+*   **[Read Checkout Docs](docs/2-Checkout-Flows/StandardCheckout/Checkout.md)**
 
 ### 2. Webhook Processor
 The engine for handling asynchronous events from the Wallee Portal. It's built for scale and high concurrency.
@@ -58,7 +58,7 @@ Retrieve official PDF documents (Invoices, Packing Slips, Credit Notes) directly
 
 ### 8. Payment Method Service
 A centralized service to fetch available payment method configurations from the Wallee Portal, ensuring the shop systems have an up-to-date view of available payment methods.
-*   **[Read Payment Method Docs](docs/2-Checkout-Flow/PaymentMethod.md)**
+*   **[Read Payment Method Docs](docs/2-Checkout-Flows/StandardCheckout/PaymentMethod.md)**
 
 ### 9. Manual Task Tracking
 Check how many manual tasks (e.g. a manual risk review) are outstanding for a space, so the shop can surface a reminder to the merchant before a transaction can proceed.
@@ -66,11 +66,11 @@ Check how many manual tasks (e.g. a manual risk review) are outstanding for a sp
 
 ### 10. Token Management
 Saved payment credentials for recurring/Merchant Initiated Transactions, with explicit control over how and when tokenization is applied at checkout.
-*   **[Read Token Docs](docs/2-Checkout-Flow/Token.md)**
+*   **[Read Token Docs](docs/2-Checkout-Flows/StandardCheckout/Token.md)**
 
 ### 11. Charge
 Charge a transaction through its charge flow, and read the resulting charge attempts along with the labels the payment processor reported, such as the card brand or the acquirer reference.
-*   **[Read Charge Docs](docs/2-Checkout-Flow/Charge.md)**
+*   **[Read Charge Docs](docs/2-Checkout-Flows/StandardCheckout/Charge.md)**
 
 ### 12. Global Data
 Look up the currencies, languages, payment connectors, and label descriptors the Wallee Portal supports — global data, not tied to any space — through the single `GlobalDataService` facade.

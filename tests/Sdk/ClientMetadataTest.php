@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Tests\Sdk;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\Sdk\ClientMetadata;
 
@@ -52,9 +53,7 @@ class ClientMetadataTest extends TestCase
         $this->assertArrayHasKey(ClientMetadata::HEADER_PLUGIN_VERSION, $headers);
     }
 
-    /**
-     * @dataProvider shopSystemAndVersionProvider
-     */
+    #[DataProvider('shopSystemAndVersionProvider')]
     public function testCombinedHeaderUsesMajorAndMinorVersionOnly(
         string $shopSystem,
         string $shopSystemVersion,

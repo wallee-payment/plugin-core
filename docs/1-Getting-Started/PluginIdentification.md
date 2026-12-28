@@ -66,7 +66,7 @@ Only the combined header is transformed. `x-meta-shop-system` and `x-meta-shop-s
 
 ## Headers for Single Calls
 
-Some headers belong to one operation only, such as a value your plugin reports for that call alone. `TransactionService`, `RefundService`, `InvoiceService` and `RecurringTransactionService` send them with `withHeader()`:
+Some headers belong to one operation only, such as a value your plugin reports for that call alone. `TransactionService`, `RefundService`, `InvoiceService`, `RecurringTransactionService` and `ExpressCheckoutService` send them with `withHeader()`:
 
 ```php
 $transaction = $transactionService
@@ -80,7 +80,7 @@ A header name starts with `x-` and contains only letters, digits and hyphens; na
 
 `RecurringTransactionService::processRecurringPayment()` marks the renewal it creates with `x-meta-subscription-transaction` itself, which lets the Wallee Portal report subscription usage. When your plugin creates renewal transactions through `TransactionService` instead, send that header with `withHeader('x-meta-subscription-transaction', '1')`.
 
-See [3_start_checkout.php](../examples/2-Checkout-Flow/3_start_checkout.php) for a runnable script.
+See [3_start_checkout.php](../examples/2-Checkout-Flows/StandardCheckout/3_start_checkout.php) for a runnable script.
 
 ## Your headers do not replace the SDK's
 

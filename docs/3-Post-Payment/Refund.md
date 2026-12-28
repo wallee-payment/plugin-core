@@ -34,7 +34,7 @@ Every line left is returned, discount lines and zero-amount lines included. You 
 
 Before the transaction is captured, nothing is refundable: the amount is 0 and there are no line items. If the refunds or the invoice cannot be read, or the latest refund does not report what it left, both methods throw rather than guess what is left.
 
-Each line carries the `uniqueId` the transaction was created with, which may differ from the ID your shop set when two lines shared one (see [Unique IDs](../2-Checkout-Flow/Checkout.md#unique-ids)). Use that ID in each `RefundLineItem`.
+Each line carries the `uniqueId` the transaction was created with, which may differ from the ID your shop set when two lines shared one (see [Unique IDs](../2-Checkout-Flows/StandardCheckout/Checkout.md#unique-ids)). Use that ID in each `RefundLineItem`.
 
 ### What a Refund Is Checked Against
 

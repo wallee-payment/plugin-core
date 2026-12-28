@@ -206,7 +206,7 @@ foreach (PaymentMethodState::cases() as $state) {
 $registry->setNotifyEveryChange(WebhookListener::PAYMENT_METHOD_CONFIGURATION, true);
 ```
 
-The listener for the current state then runs on every webhook, so its command can simply call [`PaymentMethodService::synchronize()`](../2-Checkout-Flow/PaymentMethod.md#synchronizing-payment-methods).
+The listener for the current state then runs on every webhook, so its command can simply call [`PaymentMethodService::synchronize()`](../2-Checkout-Flows/StandardCheckout/PaymentMethod.md#synchronizing-payment-methods).
 
 Two things to keep in mind:
 

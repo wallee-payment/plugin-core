@@ -21,9 +21,9 @@ namespace MyPlugin\ExampleRefundImplementation;
  * php refund_quantity_and_stock.php [transaction_id]
  *
  * For a target item with quantity > 1 to exist, run these first:
- *   php ../2-Checkout-Flow/3_start_checkout.php
- *   php ../2-Checkout-Flow/4_modify_cart.php   (bumps the Swiss Watch to qty 2)
- *   php ../2-Checkout-Flow/5_confirm_manual.php
+ *   php ../2-Checkout-Flows/StandardCheckout/3_start_checkout.php
+ *   php ../2-Checkout-Flows/StandardCheckout/4_modify_cart.php   (bumps the Swiss Watch to qty 2)
+ *   php ../2-Checkout-Flows/StandardCheckout/5_confirm_manual.php
  *   php capture.php
  */
 

@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Wallee\PluginCore\Tests\Sdk;
 
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
 use Wallee\PluginCore\SharedKernel\CacheInterface;
 use Wallee\PluginCore\GlobalData\Exception\GlobalDataException;
@@ -115,9 +116,8 @@ class SdkProviderTest extends TestCase
 
     /**
      * Verifies the "Smart URL" logic that automatically adds the API path if it's missing from the base URL.
-     *
-     * @dataProvider smartUrlDataProvider
      */
+    #[DataProvider('smartUrlDataProvider')]
     public function testSmartUrlHandling(string $inputUrl, string $expectedHost): void
     {
         // --- Setup ---

@@ -23,6 +23,30 @@ The states above are a `Transaction`'s, but the loop is entity-agnostic: a `Refu
 
 > **Reference:** For a visual representation of the transaction states, see the [official Wallee Transaction Process documentation](https://app-wallee.com/en-us/doc/payment/transaction-process#_transaction_states).
 
+### 1.1 State Resolution (payload-first)
+
+Portal webhooks carry the entity's verified state in the payload, so `DefaultStateFetcher` resolves it **without any call back to the Portal**:
+
+1. Read the `x-signature` header.
+2. Validate the raw body via `WebhookEncryptionKeysService::isContentValid()`.
+3. On success, take `state` straight from the payload body.
+4. On an invalid signature, **throw** — never fall through to trusting an unverified payload.
+
+An unsigned payload falls back to reading the state from the API. That path is **legacy**: it exists only for spaces not yet sending signed webhooks, and is the sole remaining synchronous Portal dependency in webhook processing.
+
+> **The signature is load-bearing.** In the payload-first path, signature validation is the *only* barrier between a forged webhook and a state change on a real order — the API read previously acted as implicit defence-in-depth. Signature verification must never be made optional, skipped in "debug" modes, or bypassed by configuration.
+
+### 1.2 State origin and the catch-up loop are independent
+
+Resolving the state from the payload replaces **one input**. It does not simplify or remove the loop, because the two answer different questions:
+
+| | Answers | Source |
+|---|---|---|
+| State resolution | *Where is the entity now?* | The Portal (payload, or legacy API read) |
+| Catch-up loop | *Which states have **we** already processed?* | Local `getLastProcessedState()` |
+
+No payload can answer the second question — the Portal does not know which states this shop has recorded. The loop therefore remains responsible for **gap replay** (running commands for states whose webhooks never arrived), **stale rejection** (ignoring an `AUTHORIZED` that arrives after `FULFILL`, so a fulfilled order is never walked backwards), and **duplicate suppression**.
+
 ---
 
 ## 2. Concurrency Control (Locking)
